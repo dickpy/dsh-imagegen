@@ -148,7 +148,7 @@ try {
   assert.equal(await page.getByRole('button', { name: '全屏对比', exact: true }).count(), 0)
   await slots().first().locator('[data-result-open]').click({ button: 'right' })
   const menuLabels = await page.locator('[data-image-action-menu] [role="menuitem"]').allTextContents()
-  assert.deepEqual(menuLabels, ['查看大图', '继续编辑', '重新生成', '复制图片', '加入素材库', '加入对话', '反推提示词', '下载'])
+  assert.deepEqual(menuLabels, ['查看大图', '继续编辑', '重新生成', '复制图片', '分享图片', '加入素材库', '加入对话', '反推提示词', '下载'])
   await page.locator('[data-image-action-menu] [data-menu-action="preview"]').click()
   const preview = page.getByRole('dialog', { name: '图片预览', exact: true }); await preview.waitFor()
   const previewFigure = await preview.locator('figure').first().boundingBox()

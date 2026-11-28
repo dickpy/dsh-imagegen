@@ -79,6 +79,7 @@ const clientConfig: UserConfig = {
   platform: 'browser',
   dts: false,
   sourcemap: true,
+  loader: { '.webp': 'dataurl' },
   clean: false,
   deps: {
     // Platform modules resolve from the injected require (loader module

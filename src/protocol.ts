@@ -8,7 +8,7 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '1.23.0'
+export const PLUGIN_VERSION = '1.24.0'
 
 /** Same-origin route family, with profile-controlled host-authenticated remote access. */
 export const SETTINGS_API = {
@@ -145,6 +145,11 @@ export const CLIENT_BOOT_API = {
 /** Probe the configured S3-compatible object storage. */
 export const STORAGE_API = {
   test: '/api/dsh-imagegen/storage/test',
+} as const
+
+export const SHARE_API = {
+  upload: '/api/dsh-imagegen/share/upload',
+  test: '/api/dsh-imagegen/share/test',
 } as const
 
 /** Host-mediated GitHub Release update routes. */
@@ -1072,6 +1077,8 @@ export interface GenerateRequest extends EcommerceTaskMeta, IterationMeta {
    * parameters, so the UI defaults to '' (omit).
    */
   detail: string
+  /** Explicit fields from a host-side Agent tool call; these win over matching channel overrides. */
+  toolOverrides?: Array<'size' | 'quality' | 'detail'>
   /** Reference image as a data URL (edit mode only). */
   image?: string
   /** PNG alpha mask matching the first reference; transparent pixels are editable. */
@@ -1168,6 +1175,8 @@ export interface ChannelConfig {
   watermark?: boolean
   /** SenseNova prompt expansion; absent means the provider default (on). */
   promptExtend?: boolean
+  /** Additional fields for this channel's OpenAI-compatible Images requests. */
+  extraBody?: import('./image-extra-body.ts').ImageExtraBody
   /** Request protocol; 'auto' infers chat-completions from an exact chat URL. */
   protocol?: ChannelProtocolPreference
   /** Authentication source; absent means the legacy API-key path. */

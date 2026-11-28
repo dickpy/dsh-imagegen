@@ -18,6 +18,8 @@ import { SettingsConflictError, type SettingsDescriptor } from '@deepseek-ai/dsh
 import type { SubscriptionManager } from './subscription/manager.ts'
 import { pickImageMetadata } from './image-metadata.ts'
 import { imageDimensions } from './image-dimensions.ts'
+import { ImageShareError, MAX_SHARE_IMAGE_BYTES, SHARE_PROBE_IMAGE, uploadSharedImage } from './image-share.ts'
+import { SHARE_API } from './protocol.ts'
 import { isLoopbackRequest, remoteSettingsMutationAllowed, requestAccessRejection, type RemoteAccess, type RemoteAccessConnection } from './remote-access.ts'
 import type { UpstreamConfig } from './engine.ts'
 import { PromptConfigError, enhancePrompt, listImageModels, listPromptModels, polishPrompt, type PromptEndpoint, type PromptEndpointOverride } from './prompt-enhancer.ts'
@@ -157,6 +159,8 @@ export interface ImageGenRoutesDeps {
     add: (sourceId: string, item: TemplateFavorite['case']) => Promise<TemplateFavorite[]>
     remove: (key: string) => Promise<TemplateFavorite[]>
   }
+  /** Resolve the redacted ImgBB setting on the host only. */
+  resolveShareKey?: () => string
   /** Resolve the object-storage sync settings (with the real secret). */
   resolveStorage?: () => StorageSyncConfig
   /** Shared host queue, used by Agent tools and browser task endpoints. */
@@ -825,6 +829,41 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
         }
       },
     },
+    ...[SHARE_API.upload, SHARE_API.test].map(path => ({
+      kind: 'exact' as const,
+      path,
+      handler: async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+        if (!guard(req, res, 'POST')) return
+        const key = deps.resolveShareKey?.().trim() ?? ''
+        if (key === '') {
+          writeJson(res, 400, { ok: false, code: 'share-key-missing', message: 'Configure the ImgBB API key in Image sharing settings.' })
+          return
+        }
+        const test = path === SHARE_API.test
+        // A probe deliberately uses a fixed image. Uploads send raster bytes
+        // from the client and never dereference a user-supplied URL.
+        if (!test && !req.headers['content-type']?.startsWith('image/')) {
+          writeJson(res, 415, { ok: false, code: 'share-invalid-image', message: 'An image request body is required.' })
+          return
+        }
+        const data = test ? SHARE_PROBE_IMAGE : await readRawBody(req, MAX_SHARE_IMAGE_BYTES)
+        if (data === undefined) {
+          writeJson(res, 413, { ok: false, code: 'share-invalid-image', message: 'The image exceeds 32 MB.' })
+          return
+        }
+        try {
+          const link = await uploadSharedImage(data, key, test ? 60 : undefined)
+          writeJson(res, 200, test ? { ok: true } : { ok: true, link })
+        } catch (error) {
+          const code = error instanceof ImageShareError ? error.code : 'share-upload-failed'
+          writeJson(res, code === 'share-invalid-image' ? 415 : 502, {
+            ok: false,
+            code,
+            message: error instanceof ImageShareError ? error.message : 'The sharing service is unavailable.',
+          })
+        }
+      },
+    })),
     // -------------------------------------------------- settings describe
     {
       kind: 'exact',

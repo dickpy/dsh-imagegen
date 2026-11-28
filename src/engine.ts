@@ -11,7 +11,8 @@
 import { isChatCompletionsUrl, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
 import { detectImageMime } from './image-format.ts'
 import { imageDimensions } from './image-dimensions.ts'
-import { describeModel, modelFamily, promptCharLimit } from './model-catalog.ts'
+import { describeModel, familyIdOf, modelFamily, promptCharLimit } from './model-catalog.ts'
+import { validImageExtraBody, type ImageExtraBody } from './image-extra-body.ts'
 import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
 
 /** The upstream credentials the panel's settings card configures. */
@@ -26,6 +27,7 @@ export interface UpstreamConfig {
   watermark?: boolean
   /** Prompt expansion preference for models that advertise the capability. */
   promptExtend?: boolean
+  extraBody?: ImageExtraBody
   /** Request protocol; auto infers chat-completions from an exact chat URL. */
   protocol?: ChannelProtocolPreference
   /** Built-in provider preset id; native adapters (Cloudflare) use it to dispatch. */
@@ -266,12 +268,12 @@ const MINIMAX_MAX_N = 9
  *  lives in model-catalog.ts so the panel counter and this guard agree. */
 
 function isGlmImage(model: string): boolean {
-  return /^glm-image(?:-|$)/i.test(model.trim())
+  return /^glm-image(?:-|$)/i.test(familyIdOf(model))
 }
 
 /** Whether this is the official Volcengine Ark model naming convention. */
 function isVolcSeedream(model: string): boolean {
-  return /^doubao-seedream(?:-|$)/i.test(model.trim())
+  return /^doubao-seedream(?:-|$)/i.test(familyIdOf(model))
 }
 
 /** Volcengine uses `size` for the output tier, not the panel's aspect ratio. */
@@ -310,7 +312,7 @@ const QWEN_SIZE_HD: Readonly<Record<string, string>> = {
 
 /** Versioned ids (qwen-image-2.0 / -3.0-pro / …) take the large size set. */
 function isVersionedQwenImage(model: string): boolean {
-  return /^qwen-image-\d+\.\d/i.test(model.trim())
+  return /^qwen-image-\d+\.\d/i.test(familyIdOf(model))
 }
 
 function qwenSize(model: string, ratio: string): string | undefined {
@@ -329,6 +331,17 @@ const OPENAI_SIZE_BY_RATIO: Readonly<Record<string, string>> = {
   '3:2': '1536x1024',
   '16:9': '1792x1024',
   '21:9': '1792x1024',
+}
+
+// An Images relay with an unclassified model gets literal proportions.
+// Keep the fixed canvas presets above for endpoints that require them.
+const GENERIC_IMAGE_SIZE_BY_RATIO: Readonly<Record<string, string>> = {
+  ...OPENAI_SIZE_BY_RATIO,
+  '3:4': '1152x1536',
+  '4:3': '1536x1152',
+  '9:16': '1008x1792',
+  '16:9': '1792x1008',
+  '21:9': '1792x768',
 }
 
 /** GPT Image 2+ high-resolution presets (#63). Both edges are multiples of
@@ -351,7 +364,7 @@ const OPENAI_HIGH_RES_SIZES_BY_RATIO: Readonly<Record<string, Readonly<Record<'2
  *  presets; only explicit GPT Image versions >=2 support the larger sizes. */
 function openaiSizeFor(model: string, ratio: string, quality: string): string | undefined {
   if (ratio === '' || ratio === 'auto') return undefined
-  const version = /^gpt-image-(\d+)(?:\.\d+)?(?:-|$)/i.exec(model.trim())
+  const version = /^gpt-image-(\d+)(?:\.\d+)?(?:-|$)/i.exec(familyIdOf(model))
   if (version !== null && Number(version[1]) >= 2 && (quality === '2k' || quality === '4k')) {
     return OPENAI_HIGH_RES_SIZES_BY_RATIO[ratio]?.[quality]
   }
@@ -492,7 +505,7 @@ function effectiveParams(request: GenerateRequest, upstream: UpstreamConfig): {
     return { model, ...size === undefined ? {} : { size }, response_format: 'b64_json', ...preferences }
   }
   // dall-e-3 has no quality/detail knobs and only produces one image.
-  if (model === 'dall-e-3') {
+  if (familyIdOf(model) === 'dall-e-3') {
     const pixel = OPENAI_SIZE_BY_RATIO[request.size]
     const size = (pixel !== undefined && DALLE3_SIZES.has(pixel)) ? pixel : '1024x1024'
     return { model, size }
@@ -560,7 +573,9 @@ function effectiveParams(request: GenerateRequest, upstream: UpstreamConfig): {
   // GPT Image 2+ clarity tiers scale the actual size as well as quality.
   // Other OpenAI-compatible models retain their legacy size presets and
   // quality levels (1k→low / 2k→medium / 4k→high), plus detail passthrough.
-  const openaiSize = openaiSizeFor(model, request.size, request.quality)
+  const genericRelay = (capabilities.family === 'unknown' || capabilities.family === 'qwen' || capabilities.family === 'minimax')
+    && !/^https?:\/\/api\.openai\.com(?:[:/]|$)/i.test(upstream.apiUrl.trim())
+  const openaiSize = genericRelay ? GENERIC_IMAGE_SIZE_BY_RATIO[request.size] : openaiSizeFor(model, request.size, request.quality)
   return {
     model,
     ...openaiSize !== undefined ? { size: openaiSize } : {},
@@ -575,7 +590,7 @@ function effectiveParams(request: GenerateRequest, upstream: UpstreamConfig): {
 /** How many single-image requests to issue for the requested image count. */
 function effectiveCount(request: GenerateRequest): number {
   const model = wireModel(request)
-  if (model === 'dall-e-3') return 1
+  if (familyIdOf(model) === 'dall-e-3') return 1
   return clampCount(request.n)
 }
 
@@ -909,6 +924,7 @@ async function pollAsyncTask(
   signal?: AbortSignal,
   modelScope = false,
 ): Promise<Array<Record<string, unknown>>> {
+  const hasExtras = upstream.extraBody !== undefined
   const deadline = Date.now() + ASYNC_POLL_MAX_MS
   let delay = 1000
   // The last status word (and poll error) the provider answered with, reported
@@ -925,7 +941,7 @@ async function pollAsyncTask(
       channel: upstream.channelName?.trim() || '默认渠道',
       model: '',
       mode: 'poll',
-      url: displayUrl(pollUrl),
+      url: displayUrl(hasExtras ? baseUrl : pollUrl),
       method: 'GET',
       hadAuth: upstream.apiKey.trim() !== '',
       startedAt: Date.now(),
@@ -959,12 +975,12 @@ async function pollAsyncTask(
         const failure = isBudgetTimeout(error)
           ? new ImageGenError('上游异步任务轮询超时', 'upstream-timeout')
           : new ImageGenError(`上游任务接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
-        recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+        recordFailure(context, failure, { status: response.status, bodyExcerpt: hasExtras ? undefined : responseText })
         throw failure
       }
       if (!response.ok || payload === null || typeof payload !== 'object') {
-        const failure = new ImageGenError(asyncErrorMessage(payload, `上游任务轮询失败（HTTP ${response.status}）`), 'upstream-rejected', response.status)
-        recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+        const failure = new ImageGenError(asyncErrorMessage(hasExtras ? undefined : payload, `上游任务轮询失败（HTTP ${response.status}）`), 'upstream-rejected', response.status)
+        recordFailure(context, failure, { status: response.status, bodyExcerpt: hasExtras ? undefined : responseText })
         throw failure
       }
       const record = payload as Record<string, unknown>
@@ -974,9 +990,9 @@ async function pollAsyncTask(
         ? ((statusRecord as Record<string, unknown>).task_status ?? (statusRecord as Record<string, unknown>).status)
         : undefined
       const status = typeof statusValue === 'string' ? statusValue.toLowerCase() : ''
-      if (status !== '') lastStatus = status
+      if (status !== '' && (!hasExtras || ASYNC_FAILED_STATUSES.has(status) || ASYNC_COMPLETED_STATUSES.has(status))) lastStatus = status
       if (ASYNC_FAILED_STATUSES.has(status)) {
-        throw new ImageGenError(asyncErrorMessage(payload, `上游异步任务失败（${status || 'unknown'}）`), 'upstream-rejected', response.status)
+        throw new ImageGenError(asyncErrorMessage(hasExtras ? undefined : payload, `上游异步任务失败（${status || 'unknown'}）`), 'upstream-rejected', response.status)
       }
       const nested = statusRecord !== null && typeof statusRecord === 'object' ? statusRecord as Record<string, unknown> : record
       const result = nested.result ?? (nested.output !== null && typeof nested.output === 'object' ? (nested.output as Record<string, unknown>).result : undefined) ?? record.result
@@ -1012,6 +1028,30 @@ async function pollAsyncTask(
   throw new ImageGenError(`上游异步任务轮询超时（240 秒${lastStatus === '' ? '' : `，最后状态：${lastStatus}`}${lastPollError === '' ? '' : `，最后错误：${lastPollError}`}）`, 'upstream-timeout')
 }
 
+/** Merge channel fields without overwriting explicit Agent values with the same wire key. */
+function applyImageExtraBody(body: Record<string, unknown> | FormData, extra: ImageExtraBody, request: GenerateRequest, model: string): void {
+  const family = modelFamily(model)
+  const explicit = request.toolOverrides ?? []
+  const form = body instanceof FormData ? body : undefined
+  for (const [key, value] of Object.entries(extra)) {
+    const alreadySet = form === undefined ? Object.hasOwn(body, key) : form.has(key)
+    const toolOwnsKey = (key === 'aspect_ratio' && explicit.includes('size'))
+      || (key === 'size' && (explicit.includes('size')
+        || (['gpt-image', 'sensenova', 'seedream'].includes(family) && explicit.includes('quality'))))
+      || (['quality', 'image_size', 'resolution'].includes(key) && explicit.includes('quality'))
+      || (key === 'detail' && explicit.includes('detail'))
+    if (alreadySet && toolOwnsKey) continue
+    if (form !== undefined) {
+      if (value === null) form.delete(key)
+      else form.set(key, typeof value === 'string' ? value : JSON.stringify(value))
+    } else {
+      const json = body as Record<string, unknown>
+      if (value === null) delete json[key]
+      else json[key] = value
+    }
+  }
+}
+
 /**
  * Issue one single-image request (never sends `n`). The response is kept as a
  * list so a gateway that happens to return several images per call still works.
@@ -1028,7 +1068,7 @@ async function requestOneImage(
     authorization: `Bearer ${upstream.apiKey.trim()}`,
     ...(modelScope ? { 'X-ModelScope-Async-Mode': 'true' } : {}),
   }
-  let body: BodyInit
+  let payloadBody: Record<string, unknown> | FormData
   if (request.mode === 'edit') {
     if (typeof request.image !== 'string' || request.image === '') {
       throw new ImageGenError('图生图需要上传参考图片', 'edit-image-missing')
@@ -1056,13 +1096,13 @@ async function requestOneImage(
     // URI is accepted) instead of OpenAI's multipart form-data upload.
     if (isGrokImagine(params.model)) {
       headers['content-type'] = 'application/json'
-      body = JSON.stringify({
+      payloadBody = {
         model: params.model,
         prompt: request.prompt,
         image: { url: request.image, type: 'image_url' },
         ...params.aspect_ratio !== undefined ? { aspect_ratio: params.aspect_ratio } : {},
         response_format: 'b64_json',
-      })
+      }
     } else if (isNanoBanana(params.model)) {
       // Nano Banana OpenAI-compatible gateways accept the standard multipart
       // edit upload, with the family's own aspect_ratio / image_size knobs.
@@ -1072,21 +1112,21 @@ async function requestOneImage(
       form.append('model', params.model)
       if (params.aspect_ratio !== undefined) form.append('aspect_ratio', params.aspect_ratio)
       if (params.image_size !== undefined) form.append('image_size', params.image_size)
-      body = form
+      payloadBody = form
     } else if (modelFamily(params.model) === 'sensenova') {
       headers['content-type'] = 'application/json'
-      body = JSON.stringify({
+      payloadBody = {
         prompt: request.prompt,
         ...params,
         images: [request.image, ...(request.images ?? []).filter(img => typeof img === 'string' && img !== '').slice(0, 4)]
           .map(image_url => ({ image_url })),
-      })
+      }
     } else if (isSeedream(params.model)) {
       // Seedream unifies generation and editing on /images/generations; the
       // reference image is a JSON URL / data-URL array, never multipart, and
       // the protocol natively accepts several references.
       headers['content-type'] = 'application/json'
-      body = JSON.stringify({
+      payloadBody = {
         model: params.model,
         prompt: request.prompt,
         image: [request.image, ...(request.images ?? []).filter(img => typeof img === 'string' && img !== '').slice(0, 4)],
@@ -1096,7 +1136,7 @@ async function requestOneImage(
         // Editing shares this endpoint, so the watermark switch has to be
         // repeated here: the body is built by hand, not spread from params.
         ...params.watermark !== undefined ? { watermark: params.watermark } : {},
-      })
+      }
     } else {
       const form = new FormData()
       if (extras.length > 0) {
@@ -1124,12 +1164,16 @@ async function requestOneImage(
       if (params.detail !== undefined) form.append('detail', params.detail)
       if (params.watermark !== undefined) form.append('watermark', String(params.watermark))
       if (params.prompt_extend !== undefined) form.append('prompt_extend', String(params.prompt_extend))
-      body = form
+      payloadBody = form
     }
   } else {
     headers['content-type'] = 'application/json'
-    body = JSON.stringify({ prompt: request.prompt, ...params } as Record<string, unknown>)
+    payloadBody = { prompt: request.prompt, ...params }
   }
+
+  const extraBody = upstream.extraBody
+  if (extraBody !== undefined) applyImageExtraBody(payloadBody, extraBody, request, params.model)
+  const body = payloadBody instanceof FormData ? payloadBody : JSON.stringify(payloadBody)
 
   const budget = requestSignal(signal, UPSTREAM_TIMEOUT_MS)
   try {
@@ -1178,7 +1222,7 @@ async function requestOneImage(
         : signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
-      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+      recordFailure(context, failure, { status: response.status, bodyExcerpt: extraBody === undefined ? responseText : undefined })
       throw failure
     }
     if (!response.ok || payload === null || typeof payload !== 'object') {
@@ -1186,13 +1230,13 @@ async function requestOneImage(
       // answers 404/405 is usually a URL-shape mismatch, and seeing which
       // address was called settles it without a second attempt (#38).
       const failure = new ImageGenError(
-        `${upstreamMessage(payload, response.status)}（HTTP ${response.status} · ${displayUrl(requestUrl)}）`,
+        `${extraBody === undefined ? upstreamMessage(payload, response.status) : '上游接口拒绝请求'}（HTTP ${response.status} · ${displayUrl(requestUrl)}）`,
         'upstream-rejected',
         response.status,
       )
       recordFailure(context, failure, {
         status: response.status,
-        bodyExcerpt: responseText,
+        bodyExcerpt: extraBody === undefined ? responseText : undefined,
         responseBytes: Buffer.byteLength(responseText, 'utf8'),
       })
       throw failure
@@ -1773,22 +1817,32 @@ export async function generateImage(upstream: UpstreamConfig, request: GenerateR
   // use the generic OpenAI-compatible request shape instead of native family
   // routing or appending another path.
   if (upstream.apiUrlFull !== true) {
+    const model = wireModel(request)
+    const namespace = model.includes('/')
+    // Keep qualified relay IDs on Images unless the channel is the native provider.
+    const dashscope = upstream.preset === 'aliyun-dashscope-qwen' || /^https?:\/\/dashscope(?:-intl)?\.aliyuncs\.com(?:[:/]|$)/i.test(baseUrl)
+    const minimax = upstream.preset === 'minimax-official' || /^https?:\/\/api\.minimax(?:\.io|i\.com)(?:[:/]|$)/i.test(baseUrl)
     // ModelScope exposes Qwen models through the OpenAI-compatible image API,
     // not DashScope's native multimodal-generation contract.
-    if (!isModelScopeInference(baseUrl) && isQwenImage(wireModel(request))) {
+    if (!isModelScopeInference(baseUrl) && isQwenImage(model) && (!namespace || dashscope)) {
       return finalizeResult(await withTransientRetry(() => generateQwenImage(baseUrl, upstream, request, options), options.signal), request)
     }
-    if (isMiniMaxImage(wireModel(request))) {
+    if (isMiniMaxImage(model) && (!namespace || /^minimax\//i.test(model) || minimax)) {
       return finalizeResult(await withTransientRetry(() => generateMiniMaxImage(baseUrl, upstream, request, options), options.signal), request)
     }
     if (request.mode === 'edit' && isZhipuImage(wireModel(request))) {
       throw new ImageGenError('智谱 GLM-Image 当前仅支持文生图，请切换到文生图模式或选择支持图生图的模型', 'edit-unsupported')
     }
   }
-  const params = effectiveParams(request, upstream)
+  const extraBody = upstream.extraBody
+  if (extraBody !== undefined && !validImageExtraBody(extraBody)) {
+    throw new ImageGenError('渠道额外请求参数必须为不含保留字段的 JSON 对象，且大小不能超过 16 KiB', 'invalid-extra-image-body')
+  }
+  const requestUpstream = extraBody !== undefined && Object.keys(extraBody).length === 0 ? { ...upstream, extraBody: undefined } : upstream
+  const params = effectiveParams(request, requestUpstream)
   const count = effectiveCount(request)
   const settled = await Promise.allSettled(
-    Array.from({ length: count }, () => withTransientRetry(() => requestOneImage(baseUrl, upstream, request, params, options.signal), options.signal)),
+    Array.from({ length: count }, () => withTransientRetry(() => requestOneImage(baseUrl, requestUpstream, request, params, options.signal), options.signal)),
   )
   return finalizeResult(fanOutResult(settled, count), request)
 }
@@ -1874,7 +1928,7 @@ function attemptContext(
     method,
     hadAuth: upstream.apiKey.trim() !== '',
     ...upstream.apiUrlFull === true ? { apiUrlFull: true } : {},
-    requestExcerpt: requestExcerptFor(request, body),
+    requestExcerpt: upstream.extraBody === undefined ? requestExcerptFor(request, body) : undefined,
     requestBytes: bodyByteLength(body),
     startedAt,
   }

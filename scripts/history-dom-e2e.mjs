@@ -172,9 +172,21 @@ try {
   const checkbox = text => [...page.document.querySelectorAll('label')].find(label => label.textContent === text)?.querySelector('input')
   page.click(checkbox('图片添加「AI 生成」水印'))
   page.click(checkbox('上游自动优化提示词'))
+  const extraBodyInput = page.document.querySelector('textarea[aria-label="额外请求参数（JSON）"]')
+  extraBodyInput.closest('details').open = true
+  const inputExtraBody = text => {
+    const setValue = Object.getOwnPropertyDescriptor(page.window.HTMLTextAreaElement.prototype, 'value').set
+    setValue.call(extraBodyInput, text)
+    extraBodyInput.dispatchEvent(new page.window.Event('input', { bubbles: true }))
+  }
+  inputExtraBody('{"model":"ignored"}')
+  page.click(page.button('应用 JSON 参数'))
+  await page.waitFor(() => extraBodyInput.getAttribute('aria-invalid') === 'true', 'managed fields are rejected by the editor')
+  inputExtraBody('{"resolution":"2K","image_size":null,"watermark":false}')
+  page.click(page.button('应用 JSON 参数'))
   page.click(page.document.querySelector('[role=dialog] button[aria-label="关闭"]'))
   page.click(page.button('保存'))
-  await page.waitFor(() => settingsMutations.some(batch => batch.ops.some(op => op.path[0] === 'channels' && op.value[0].watermark === false && op.value[0].promptExtend === false)), 'channel preferences persist through the actual controller and HTTP bridge')
+  await page.waitFor(() => settingsMutations.some(batch => batch.ops.some(op => op.path[0] === 'channels' && op.value[0].watermark === false && op.value[0].promptExtend === false && op.value[0].extraBody?.resolution === '2K' && op.value[0].extraBody.image_size === null && op.value[0].extraBody.watermark === false)), 'channel preferences persist through the actual controller and HTTP bridge')
   assert.deepEqual(page.errors, [])
   console.log('PASS channel settings DOM E2E: SenseNova capability controls and both preferences persist through the settings bridge')
 } finally { page?.dom.window.close(); await new Promise(resolve => server.close(resolve)) }

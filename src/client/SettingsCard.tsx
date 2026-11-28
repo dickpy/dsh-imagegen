@@ -18,7 +18,9 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { createSnapshotStore, type SnapshotStore } from '@deepseek-ai/dsh-client-store'
 import { CardForm, booleanField, numberField, secretField, textField, type CardActions, type CardShell, type FieldState as CardFieldState } from './settings-form.ts'
 import { ChannelsForm, type ChannelDraft, type ChannelsFormActions, type ChannelsFormState } from './channels-form.ts'
+import { ImageGenApi } from './api.ts'
 import type { ImageGenScope } from './settings-scope.ts'
+import { validImageExtraBody } from '../image-extra-body.ts'
 import { describeModel } from '../model-catalog.ts'
 import { IMAGE_MODEL_API, PLUGIN_VERSION, PRESETS_API, PROMPT_ENHANCE_API, USAGE_API, CANVAS_SKILL_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDER_DISPLAY_NAMES, DEFAULT_SUBSCRIPTION_MODELS, EXPERIMENTAL_SUBSCRIPTION_PROVIDERS, isChatCompletionsUrl, isSubscriptionProvider, resolveChannelProtocol, type ModelMapping, type PresetProviderView, type SubscriptionProvider } from '../protocol.ts'
 import type { ImageGenKey } from './locales.ts'
@@ -69,6 +71,7 @@ export interface ImageGenSettings {
   storagePrefix?: string
   storageAccessKey?: string
   storageSecretKey?: string
+  shareImgBBKey?: string
   storageSyncGallery?: boolean
   storageSyncHistory?: boolean
   skillsEnabled?: boolean
@@ -109,6 +112,7 @@ export interface ImageGenSettingsCardState extends CardShell {
   storagePrefix: CardFieldState
   storageAccessKey: CardFieldState
   storageSecretKey: CardFieldState
+  shareImgBBKey: CardFieldState
   storageSyncGallery: CardFieldState
   storageSyncHistory: CardFieldState
   skillsEnabled: CardFieldState
@@ -142,6 +146,7 @@ export interface ImageGenSettingsCardFace extends CardActions {
   secretSet: (field: string) => boolean
   /** Save staged edits, then upload a probe object to the configured store. */
   storageTest: () => Promise<StorageTestOutcome>
+  shareTest: () => Promise<void>
   hooks: {
     /** Card snapshot bound by the renderer as useImageGenSettingsCard. */
     imageGenSettingsCard: SnapshotStore<ImageGenSettingsCardState>
@@ -172,6 +177,7 @@ export class ImageGenSettingsCardController {
       textField('storagePrefix'),
       textField('storageAccessKey'),
       secretField('storageSecretKey'),
+      secretField('shareImgBBKey'),
       booleanField('storageSyncGallery'),
       booleanField('storageSyncHistory'),
       booleanField('skillsEnabled'),
@@ -212,6 +218,7 @@ export class ImageGenSettingsCardController {
       storagePrefix: this.form.field('storagePrefix'),
       storageAccessKey: this.form.field('storageAccessKey'),
       storageSecretKey: this.form.field('storageSecretKey'),
+      shareImgBBKey: this.form.field('shareImgBBKey'),
       storageSyncGallery: this.form.field('storageSyncGallery'),
       storageSyncHistory: this.form.field('storageSyncHistory'),
       skillsEnabled: this.form.field('skillsEnabled'),
@@ -253,6 +260,11 @@ export class ImageGenSettingsCardController {
           return { ok: false, message: error instanceof Error ? error.message : String(error) }
         }
       },
+      shareTest: async () => {
+        await this.form.save()
+        if (this.form.shell().dirty) throw new Error('Could not save the ImgBB key')
+        await new ImageGenApi().testImageSharing()
+      },
       ...this.form.actions(),
     }
   }
@@ -270,7 +282,7 @@ interface UsageCounters {
   totals: Record<string, number>
 }
 
-type SettingsSectionId = 'channels' | 'prompt' | 'storage' | 'skills' | 'general' | null
+type SettingsSectionId = 'channels' | 'prompt' | 'storage' | 'share' | 'skills' | 'general' | null
 
 /**
  * One settings group card: a title row, one line of explanation, then content.
@@ -344,13 +356,14 @@ function SettingsGroup(props: {
 export type SettingsSurfaceMode = 'section' | 'tabs'
 
 /** Sub-tabs of the Plugins surface, in display order. */
-const PLUGINS_TABS = ['channels', 'storage', 'skills', 'general'] as const
+const PLUGINS_TABS = ['channels', 'storage', 'share', 'skills', 'general'] as const
 type PluginsTabId = typeof PLUGINS_TABS[number]
 
 /** Copy key of each sub-tab's label (the overview strip reuses the same keys). */
 const PLUGINS_TAB_LABELS: Record<PluginsTabId, ImageGenKey> = {
   channels: 'settings.summaryChannelsLabel',
   storage: 'settings.summaryStorageLabel',
+  share: 'share.settings',
   skills: 'settings.summarySkillsLabel',
   general: 'settings.summaryGeneralLabel',
 }
@@ -359,6 +372,7 @@ const PLUGINS_TAB_LABELS: Record<PluginsTabId, ImageGenKey> = {
 const PLUGINS_TAB_GROUPS: Record<PluginsTabId, ReadonlyArray<Exclude<SettingsSectionId, null>>> = {
   channels: ['channels', 'prompt'],
   storage: ['storage'],
+  share: ['share'],
   skills: ['skills'],
   general: ['general'],
 }
@@ -373,7 +387,7 @@ export type ImageGenSettingsSurfaceProps =
  *
  * One implementation backs both entries: `ImageGenSettingsSection` mounts it
  * as a collapsible card in the Settings navigation, `ImageGenPluginsTab`
- * mounts it as a four-tab page inside Settings → Plugins. Both share the same
+ * mounts it as a tabbed page inside Settings → Plugins. Both share the same
  * `ImageGenSettingsCardController`, so staged drafts are one set of edits.
  */
 export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { mode: SettingsSurfaceMode }) {
@@ -388,7 +402,12 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
   const commitBarRef = useRef<HTMLDivElement | null>(null)
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(() => takeImageGenConfigSection() ?? 'channels')
   useEffect(() => {
-    const open = (): void => { const section = takeImageGenConfigSection(); if (section) setActiveSection(section) }
+    const open = (): void => {
+      const section = takeImageGenConfigSection()
+      if (section === undefined) return
+      setOpen(true)
+      setActiveSection(section)
+    }
     window.addEventListener(OPEN_IMAGE_GEN_CONFIG_EVENT, open)
     return () => window.removeEventListener(OPEN_IMAGE_GEN_CONFIG_EVENT, open)
   }, [])
@@ -412,6 +431,8 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
   const [promptModelFilter, setPromptModelFilter] = useState('')
   /** Where the last detection took its endpoint from (host-echoed). */
   const [promptProbeSource, setPromptProbeSource] = useState<PromptProbeSource | null>(null)
+  const [shareTesting, setShareTesting] = useState(false)
+  const [shareTestResult, setShareTestResult] = useState<'ok' | 'failed' | null>(null)
   const [storageTesting, setStorageTesting] = useState(false)
   const [storageTestResult, setStorageTestResult] = useState<string | null>(null)
   const [skillProbing, setSkillProbing] = useState(false)
@@ -758,6 +779,8 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
       setLoadingPromptModels(false)
     }
   }
+  const shareKeyStored = props.secretSet('shareImgBBKey')
+  const shareSummary = t(shareKeyStored ? 'settings.summaryEnabled' : 'settings.summaryNotConfigured')
   const storageSummary = state.storageEnabled.text === 'true' ? t('settings.summaryEnabled') : t('settings.summaryDisabled')
   const skillsSummary = state.skillsEnabled.text === 'false' ? t('settings.summaryDisabled') : t('settings.summaryEnabled')
   const generalSummary = state.enabled.text === 'false' ? t('settings.summaryDisabled') : t('settings.summaryEnabled')
@@ -769,6 +792,7 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
     { id: 'channels', label: t('settings.summaryChannelsLabel'), value: totalModels === 0 ? channelSummary : `${channelSummary} · ${t('channels.modelCount', { n: totalModels })}`, tone: readyChannels > 0 ? 'ready' : 'attention' },
     { id: 'prompt', label: t('settings.summaryPromptLabel'), value: promptSummary },
     { id: 'storage', label: t('settings.summaryStorageLabel'), value: storageSummary, tone: state.storageEnabled.text === 'true' ? 'ready' : 'neutral' },
+    { id: 'share', label: t('share.settings'), value: shareSummary, tone: shareKeyStored ? 'ready' : 'neutral' },
     { id: 'skills', label: t('settings.summarySkillsLabel'), value: skillsSummary, tone: state.skillsEnabled.text === 'false' ? 'neutral' : 'ready' },
     { id: 'general', label: t('settings.summaryGeneralLabel'), value: generalSummary, tone: state.enabled.text === 'false' ? 'attention' : 'ready' },
   ]
@@ -1277,6 +1301,31 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
       <p className={css.hint}>{t('settings.storageKeyHint')}</p>
       </SettingsGroup>
 
+      <SettingsGroup id="share" title={t('share.settings')} hint={t('share.hostedHint')} summary={shareSummary}
+        tone={shareKeyStored ? 'ready' : 'neutral'} hidden={!groupVisible('share')} expanded={groupExpanded('share')}
+        collapsible={!isTabs} onToggle={() => { openGroup('share') }}>
+        <ValueField id="dsh-imagegen-settings-share-imgbb-key" label="ImgBB API Key" hint={t('share.keyHint')}
+          placeholder={shareKeyStored ? '••••••••' : undefined} secret {...fieldProps} {...state.shareImgBBKey}
+          overridden={false} canClear={shareKeyStored} clearLabel={t('share.clearKey')}
+          onEdit={value => { props.edit('shareImgBBKey', value); setShareTestResult(null) }}
+          onClear={() => { props.resetField('shareImgBBKey'); setShareTestResult(null) }}
+          onReset={() => { props.resetField('shareImgBBKey'); setShareTestResult(null) }} />
+        <p className={css.hint}><a href="https://api.imgbb.com/" target="_blank" rel="noreferrer">{t('share.getKey')}</a></p>
+        <div className={css.modelSummary}>
+          <button type="button" className={css.addModel} disabled={disabled || shareTesting || (!shareKeyStored && state.shareImgBBKey.text.trim() === '')}
+            title={t('share.testHint')} onClick={() => {
+              setShareTesting(true)
+              setShareTestResult(null)
+              void props.shareTest().then(() => { setShareTestResult('ok') }, () => { setShareTestResult('failed') })
+                .finally(() => { setShareTesting(false) })
+            }}>
+            {t(shareTesting ? 'settings.storageTesting' : 'settings.storageTest')}
+          </button>
+          {shareTestResult !== null ? <p className={css.hint} role="status">{t(shareTestResult === 'ok' ? 'share.testOk' : 'share.failed')}</p> : null}
+        </div>
+        <p className={css.hint}>{t('share.testHint')}</p>
+      </SettingsGroup>
+
       <SettingsGroup
         id="skills"
         title={t('settings.skillsTitle')}
@@ -1667,6 +1716,21 @@ function ChannelEditor(props: {
   const imageProtocol = resolveChannelProtocol(channel.apiUrl, channel.protocol) !== 'chat-completions'
   const watermarkModels = imageProtocol ? channel.models.filter(model => describeModel(model.id.trim() || model.alias).supportsWatermarkToggle) : []
   const promptExtendModels = imageProtocol ? channel.models.filter(model => describeModel(model.id.trim() || model.alias).supportsPromptExtend) : []
+  const initialExtraBody = channel.extraBody === undefined ? '' : JSON.stringify(channel.extraBody, null, 2)
+  const [extraBodyDraft, setExtraBodyDraft] = useState(initialExtraBody)
+  const [extraBodyInvalid, setExtraBodyInvalid] = useState(false)
+  const applyExtraBody = (): void => {
+    try {
+      const extra: unknown = extraBodyDraft.trim() === '' ? {} : JSON.parse(extraBodyDraft)
+      if (!validImageExtraBody(extra)) { setExtraBodyInvalid(true); return }
+      const value = Object.keys(extra).length === 0 ? undefined : extra
+      props.onPatch({ extraBody: value })
+      setExtraBodyDraft(value === undefined ? '' : JSON.stringify(value, null, 2))
+      setExtraBodyInvalid(false)
+    } catch {
+      setExtraBodyInvalid(true)
+    }
+  }
   const [keyDraft, setKeyDraft] = useState('')
   const [candidates, setCandidates] = useState<string[] | null>(null)
   const [detecting, setDetecting] = useState(false)
@@ -1849,6 +1913,25 @@ function ChannelEditor(props: {
           </div>
         </div>
         <p className={css.fieldHint}>{t('channels.protocolHint')}</p>
+        {imageProtocol ? <details className={css.editorField}>
+          <summary className={css.inlineDisclosure}>{t('channels.extraBody')}</summary>
+          <textarea
+            className={extraBodyInvalid ? css.inputInvalid : css.input}
+            rows={5}
+            aria-label={t('channels.extraBody')}
+            aria-invalid={extraBodyInvalid || undefined}
+            spellCheck={false}
+            disabled={!props.writable}
+            placeholder={'{"resolution":"2K","image_size":null}'}
+            value={extraBodyDraft}
+            onChange={event => { setExtraBodyDraft(event.target.value); setExtraBodyInvalid(false) }}
+          />
+          <p className={css.fieldHint} role={extraBodyInvalid ? 'alert' : undefined}>
+            {t(extraBodyInvalid ? 'channels.extraBodyInvalid' : 'channels.extraBodyHint')}
+          </p>
+          <button type="button" className={css.addModel} disabled={!props.writable || extraBodyDraft === initialExtraBody}
+            onClick={applyExtraBody}>{t('channels.extraBodyApply')}</button>
+        </details> : null}
         <label className={css.checkboxRow}>
           <input type="checkbox" checked={channel.apiUrlFull} disabled={!props.writable} onChange={event => { props.onPatch({ apiUrlFull: event.target.checked }) }} />
           <span>{t('channels.apiUrlFull')}</span>

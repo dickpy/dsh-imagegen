@@ -431,6 +431,8 @@ export interface Config {
   storageAccessKey?: string
   /** S3 secret access key (stored redacted). */
   storageSecretKey?: string
+  /** Optional host-side ImgBB credential for explicit shares. */
+  shareImgBBKey?: string
   /** Upload gallery additions (default on when storage is enabled). */
   storageSyncGallery?: boolean
   /** Also upload history images. */
@@ -506,6 +508,7 @@ const configSchema = z.object({
     // Only models advertising the capability receive these preferences.
     watermark: z.boolean().default(true),
     promptExtend: z.boolean().default(true),
+    extraBody: z.dict(z.any()).default({}),
     protocol: z.union([z.const('auto'), z.const('images'), z.const('chat-completions')]).default('auto'),
     auth: z.union([z.const('api-key'), z.const('subscription')]).default('api-key'),
     subscription: z.string().default(''),
@@ -530,6 +533,7 @@ const configSchema = z.object({
   storagePrefix: z.string().default('dsh-imagegen').volatile(),
   storageAccessKey: z.string().default('').volatile(),
   storageSecretKey: z.string().role('secret').default('').volatile(),
+  shareImgBBKey: z.string().role('secret').default('').volatile(),
   storageSyncGallery: z.boolean().default(true).volatile(),
   storageSyncHistory: z.boolean().default(false).volatile(),
   skillsEnabled: z.boolean().default(true).volatile(),
@@ -632,6 +636,7 @@ function normalizeChannels(value: unknown): ChannelConfig[] {
       apiUrlFull: raw.apiUrlFull === true,
       ...raw.watermark === false ? { watermark: false } : {},
       ...raw.promptExtend === false ? { promptExtend: false } : {},
+      ...(raw.extraBody === undefined ? {} : { extraBody: raw.extraBody as ChannelConfig['extraBody'] }),
       ...isChannelProtocolPreference(raw.protocol) ? { protocol: raw.protocol } : {},
       ...raw.auth === 'subscription' ? { auth: 'subscription' as const } : {},
       ...isSubscriptionProvider(raw.subscription) ? { subscription: raw.subscription } : {},
@@ -1241,6 +1246,7 @@ export function apply(ctx: Context, config?: Config): (() => void) | void {
           runtime,
           subscriptions,
           resolveStorage: () => resolve().storage,
+          resolveShareKey: () => unwrapConfig(current()).shareImgBBKey ?? '',
           skills: skillRunner,
           pptRuntime,
           skillLibrary,

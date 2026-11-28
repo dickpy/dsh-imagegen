@@ -18,7 +18,7 @@ import { readHistorySelection, writeHistorySelection } from './history-selection
 import { newStudioRun, orderedStudioChoices, readStudioRuns, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, writeStudioRuns, type StudioRun, type StudioRuns, type StudioSlot } from './studio-state.ts'
 import { MaskEditor } from './MaskEditor.tsx'
 import { createPortal } from 'react-dom'
-import { ChevronLeft, ChevronRight, ChevronsLeft, Maximize2, SlidersHorizontal, Sparkles, Paintbrush, X } from 'lucide-react'
+import { ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, Maximize2, SlidersHorizontal, Sparkles, Paintbrush, X } from 'lucide-react'
 import { StudioActionButton } from './StudioActionButton.tsx'
 import { Button, Pill } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
@@ -59,11 +59,12 @@ import {
   readGenerationSettings,
   writeGenerationSettings,
 } from './generation-settings.ts'
-import { describeModel, promptCharLimit } from '../model-catalog.ts'
+import { BASE_IMAGE_RATIOS, describeModel, imageRatiosFor, promptCharLimit } from '../model-catalog.ts'
 import { CHAT_IMAGE_EVENT, type ChatImageEventDetail, type ConversationService } from './conversation-sync.ts'
 import { useConversationImageAttachment } from './use-conversation-image-attachment.tsx'
 import { ConversationSessionPicker } from './ConversationSessionPicker.tsx'
 import { Select } from './Select.tsx'
+import { HistoryStatsDialog, ImageShareDialog } from './HistoryStatsDialog.tsx'
 import { ResultSheet } from './ResultSheet.tsx'
 import { downloadImage, downloadUrl } from './result-board.ts'
 import css from './panel.module.css'
@@ -570,6 +571,9 @@ export function ImageGenPanel(props: {
   const configured = apiUrl.trim() !== ''
   const legacyKeySet = useSecretSet(scope, 'apiKey')
   const promptKeySet = useSecretSet(scope, 'promptApiKey')
+  const shareConfigured = useSecretSet(scope, 'shareImgBBKey')
+  const [shareImage, setShareImage] = useState<GeneratedImage | null>(null)
+  const [statsOpen, setStatsOpen] = useState(false)
   const channelKeySet = (config?.channels ?? []).some(channel => scope.getSecretSetSnapshot(`channelSecrets.${channel.id}`))
   const apiKeySet = (config?.channels ?? []).length > 0 ? channelKeySet : legacyKeySet
   const [subscriptionStates, setSubscriptionStates] = useState<Record<SubscriptionProvider, SubscriptionChannelState>>(INITIAL_SUBSCRIPTION_STATES)
@@ -724,6 +728,7 @@ export function ImageGenPanel(props: {
         event.preventDefault()
         setPrivacyMode(value => !value)
         setImageMenu(null)
+        setShareImage(null)
       }
     }
     window.addEventListener('keydown', onKey, true)
@@ -749,6 +754,7 @@ export function ImageGenPanel(props: {
         primary,
         [
           { id: 'copy', label: tt('image.copy'), onSelect: () => { void copyImage(image) } },
+          ...(privacyMode ? [] : [{ id: 'share', label: tt('share.image'), onSelect: () => { setShareImage(image) } }]),
           { id: 'gallery', label: tt('gallery.add'), onSelect: () => { void addToGallery(image, request) } },
           { id: 'conversation', label: tt('conversation.add'), onSelect: () => { addImageToConversation(image, 0) } },
           { id: 'reverse', label: tt('prompt.reverse.action'), onSelect: () => { openReversePrompt(image) } },
@@ -1478,7 +1484,7 @@ export function ImageGenPanel(props: {
     const baseRequest: Omit<GenerateRequest, 'model' | 'channelId'> = {
       mode: tab === 'edit' ? 'edit' : 'text',
       prompt: promptText,
-      size,
+      size: activeSizes.some(option => option === size) ? size : 'auto',
       quality,
       n: count,
       detail,
@@ -2270,6 +2276,13 @@ export function ImageGenPanel(props: {
 
   const editTargetChoices = (compareEnabled ? compareModels.map(modelChoiceFromKey).filter((choice): choice is ModelPickerValue => choice !== undefined) : [resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)])
     .filter(choice => modeGroups.some(group => group.id === choice.channelId && group.models.includes(choice.model)))
+  const targetRatios = editTargetChoices.map(choice => imageRatiosFor(
+    config?.channels?.find(channel => channel.id === choice.channelId)?.models.find(mapping => mapping.alias === choice.model)?.id ?? choice.model,
+  ))
+  const activeSizes = SIZES.filter(option => option === 'auto' || (targetRatios.length > 0
+    ? targetRatios.every(ratios => ratios.includes(option))
+    : (BASE_IMAGE_RATIOS as readonly string[]).includes(option)))
+  const activeSize = activeSizes.some(option => option === size) ? size : 'auto'
   const editLimit = editTargetChoices.length > 0 ? Math.min(...editTargetChoices.map(referenceLimitForChoice)) : EDIT_REFERENCE_LIMIT
   const referencePolicyWarning = tab === 'edit' && editReferences.images.length > editLimit ? tt('edit.modelLimit', { count: editLimit }) : null
   const generateDisabled = submitting || modeModels.length === 0 || promptOverLimit || (tab === 'edit' && (editReferences.reading || referencePolicyWarning !== null))
@@ -2493,6 +2506,10 @@ export function ImageGenPanel(props: {
       <header className={css.historyHeader}>
         <span className={css.historyTitle}>{tt(sidebarMode === 'studio' ? 'sidebar.title' : 'history.title')}</span>
         <div className={css.historyHeaderActions}>
+          <button type="button" className={css.historyNew} data-history-stats="" aria-label={tt('stats.title')}
+            title={tt('stats.title')} disabled={!historyReady} onClick={() => { setStatsOpen(true) }}>
+            <ChartColumn size={16} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className={css.historyNew}
@@ -3170,14 +3187,14 @@ export function ImageGenPanel(props: {
               <div className={css.paramGroup}>
                 <span className={css.paramLabel}>{tt('params.size')}</span>
                 <div className={css.optionGrid}>
-                  {SIZES.map(option => (
+                  {activeSizes.map(option => (
                     <Pill
                       key={option}
-                      active={size === option}
+                      active={activeSize === option}
                       onClick={() => { setSize(option) }}
                       className={css.optionPill}
                     >
-                      {tt(SIZE_KEYS[option] ?? 'size.auto')}
+                      {SIZE_KEYS[option] === undefined ? option : tt(SIZE_KEYS[option])}
                     </Pill>
                   ))}
                 </div>
@@ -3629,6 +3646,7 @@ export function ImageGenPanel(props: {
           {liveBoardCurrent && studioRun !== null && isGeneration ? <div ref={liveBoardRef} className={css.liveBoardWheel} data-history-wheel=""><StudioResults key={studioRun.id} run={studioRun} tasks={tasks} groups={modeGroups} busy={studioBusy} privacyMode={privacyMode}
             onRetry={slot => { void retryStudioSlot(studioRun, slot) }} onAppend={choice => { void appendStudioModel(studioRun, choice) }}
             onPreview={(images, index) => openPreview(images, index)} onCopy={image => { void copyImage(image) }}
+            onShare={privacyMode ? undefined : setShareImage}
             onGallery={(image, request) => { void addToGallery(image, request) }} onConversation={image => { void addImageToConversation(image, 0) }}
             onEdit={(image, request) => continueEditing(image, request)} onReverse={image => openReversePrompt(image)}
             toolbarAction={<TemplateLibraryButton placement="toolbar" expanded={libraryOpen} onClick={() => { setLibraryOpen(true) }} />} /></div> : null}
@@ -3896,6 +3914,9 @@ export function ImageGenPanel(props: {
           document.body,
         )
         : null}
+
+      {active && statsOpen ? <HistoryStatsDialog entries={history} api={api} configured={shareConfigured} onClose={() => { setStatsOpen(false) }} /> : null}
+      {active && !privacyMode && shareImage !== null ? <ImageShareDialog source={shareImage} api={api} configured={shareConfigured} onClose={() => { setShareImage(null) }} /> : null}
 
       {imageMenu !== null ? <ImageActionMenu x={imageMenu.x} y={imageMenu.y} groups={imageMenu.groups} label={tt('result.more')} onClose={() => { setImageMenu(null) }} /> : null}
 
