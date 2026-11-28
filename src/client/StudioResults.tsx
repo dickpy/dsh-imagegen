@@ -48,6 +48,7 @@ export function StudioResults(props: {
   /** The whole finished set plus the clicked card, so the lightbox can page. */
   onPreview: (images: GeneratedImage[], index: number) => void
   onCopy: (image: GeneratedImage) => void
+  onShare?: (image: GeneratedImage) => void
   onGallery: (image: GeneratedImage, request?: GenerateRequest) => void
   onConversation: (image: GeneratedImage) => void
   onEdit?: (image: GeneratedImage, request?: GenerateRequest) => void
@@ -217,6 +218,7 @@ function menuGroups(props: {
   onRetry: (slot: StudioSlot) => void
   onPreview: (images: GeneratedImage[], index: number) => void
   onCopy: (image: GeneratedImage) => void
+  onShare?: (image: GeneratedImage) => void
   onGallery: (image: GeneratedImage, request?: GenerateRequest) => void
   onConversation: (image: GeneratedImage) => void
   onEdit?: (image: GeneratedImage, request?: GenerateRequest) => void
@@ -230,6 +232,7 @@ function menuGroups(props: {
     ],
     [
       { id: 'copy', label: tt('image.copy'), onSelect: () => props.onCopy(image) },
+      ...props.onShare === undefined ? [] : [{ id: 'share', label: tt('share.image'), onSelect: () => props.onShare?.(image) }],
       { id: 'gallery', label: tt('gallery.add'), onSelect: () => props.onGallery(image, request) },
       { id: 'conversation', label: tt('conversation.add'), onSelect: () => props.onConversation(image) },
       { id: 'reverse', label: tt('prompt.reverse.action'), onSelect: () => props.onReverse(image) },

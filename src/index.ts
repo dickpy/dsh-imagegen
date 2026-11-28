@@ -431,6 +431,8 @@ export interface Config {
   storageAccessKey?: string
   /** S3 secret access key (stored redacted). */
   storageSecretKey?: string
+  /** Optional host-side ImgBB credential for explicit shares. */
+  shareImgBBKey?: string
   /** Upload gallery additions (default on when storage is enabled). */
   storageSyncGallery?: boolean
   /** Also upload history images. */
@@ -530,6 +532,7 @@ const configSchema = z.object({
   storagePrefix: z.string().default('dsh-imagegen').volatile(),
   storageAccessKey: z.string().default('').volatile(),
   storageSecretKey: z.string().role('secret').default('').volatile(),
+  shareImgBBKey: z.string().role('secret').default('').volatile(),
   storageSyncGallery: z.boolean().default(true).volatile(),
   storageSyncHistory: z.boolean().default(false).volatile(),
   skillsEnabled: z.boolean().default(true).volatile(),
@@ -1241,6 +1244,7 @@ export function apply(ctx: Context, config?: Config): (() => void) | void {
           runtime,
           subscriptions,
           resolveStorage: () => resolve().storage,
+          resolveShareKey: () => unwrapConfig(current()).shareImgBBKey ?? '',
           skills: skillRunner,
           pptRuntime,
           skillLibrary,

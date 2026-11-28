@@ -147,6 +147,11 @@ export const STORAGE_API = {
   test: '/api/dsh-imagegen/storage/test',
 } as const
 
+export const SHARE_API = {
+  upload: '/api/dsh-imagegen/share/upload',
+  test: '/api/dsh-imagegen/share/test',
+} as const
+
 /** Host-mediated GitHub Release update routes. */
 export const UPDATE_API = {
   check: '/api/dsh-imagegen/update/check',
