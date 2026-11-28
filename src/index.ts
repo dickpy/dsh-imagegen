@@ -508,6 +508,7 @@ const configSchema = z.object({
     // Only models advertising the capability receive these preferences.
     watermark: z.boolean().default(true),
     promptExtend: z.boolean().default(true),
+    extraBody: z.dict(z.any()).default({}),
     protocol: z.union([z.const('auto'), z.const('images'), z.const('chat-completions')]).default('auto'),
     auth: z.union([z.const('api-key'), z.const('subscription')]).default('api-key'),
     subscription: z.string().default(''),
@@ -635,6 +636,7 @@ function normalizeChannels(value: unknown): ChannelConfig[] {
       apiUrlFull: raw.apiUrlFull === true,
       ...raw.watermark === false ? { watermark: false } : {},
       ...raw.promptExtend === false ? { promptExtend: false } : {},
+      ...(raw.extraBody === undefined ? {} : { extraBody: raw.extraBody as ChannelConfig['extraBody'] }),
       ...isChannelProtocolPreference(raw.protocol) ? { protocol: raw.protocol } : {},
       ...raw.auth === 'subscription' ? { auth: 'subscription' as const } : {},
       ...isSubscriptionProvider(raw.subscription) ? { subscription: raw.subscription } : {},

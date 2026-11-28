@@ -166,6 +166,7 @@ GPT Image 2 及以上版本会按「比例 + 清晰度」发送实际像素尺�
 - One-API、New API、LiteLLM 等只暴露 `/chat/completions` 的网关，可填写完整接口地址并选择对应模型。
 - API 密钥保存在 DSH 宿主设置中；未被自动识别的兼容模型可手动添加。
 - 不同服务商的图生图、尺寸与返回格式可能不同，请确认所选模型实际支持的能力。
+- OpenAI 兼容 Images 渠道可在编辑渠道时展开「额外请求参数（JSON）」，应用后保存。例如 `{"resolution":"2K","image_size":null}` 会添加 `resolution`，并省略自动生成的 `image_size`。文生图 JSON 保留布尔值和嵌套对象，图生图 multipart 将非字符串值编码为 JSON 文本。优先级依次为自动参数、渠道参数、显式 Agent 工具参数映射出的同名字段。模型、提示词、图片、遮罩和数量等字段由插件管理。
 - Seedream 与 SenseNova U 系列支持渠道水印开关，按模型能力发送 `watermark: false`（包括兼容中转渠道），其他模型不发送该扩展字段。SenseNova 还支持「上游自动优化提示词」开关，关闭时发送 `prompt_extend: false`；图生图按官方 JSON `images: [{ image_url }]` 协议发送。
 
 </details>

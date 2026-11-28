@@ -12,8 +12,10 @@
  * when the embedded shell blocks storage).
  */
 
+import { ALL_IMAGE_RATIOS } from '../model-catalog.ts'
+
 /** Aspect-ratio vocabulary, in display order (auto = let the model decide). */
-export const GENERATION_SIZES = ['auto', '1:1', '3:4', '4:3', '9:16', '2:3', '3:2', '16:9', '21:9'] as const
+export const GENERATION_SIZES = ['auto', ...ALL_IMAGE_RATIOS] as const
 
 /** Output-resolution tiers (auto = let the model decide). */
 export const GENERATION_QUALITIES = ['auto', '1k', '2k', '4k'] as const

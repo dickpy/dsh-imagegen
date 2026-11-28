@@ -151,13 +151,40 @@ const NANOBANANA_GEMINI_IDS = new Set([
   'gemini-2.5-flash-image',
 ])
 
+// Normalize for classification only. Relays require the original catalog ID.
+export function familyIdOf(model: string): string {
+  const trimmed = model.trim().toLowerCase()
+  if (trimmed.startsWith('@cf/')) return trimmed
+  const id = trimmed.slice(trimmed.lastIndexOf('/') + 1).replace(/^sensenova:(?=sensenova-u)/, '')
+  return id.split(/[:#]/, 1)[0]
+}
+
+export const BASE_IMAGE_RATIOS = ['1:1', '3:4', '4:3', '9:16', '2:3', '3:2', '16:9', '21:9'] as const
+const EXTRA_NANO_RATIOS = ['4:5', '5:4'] as const
+const EXTREME_NANO_RATIOS = ['1:4', '4:1', '1:8', '8:1'] as const
+const EXTENDED_BASE_RATIOS = [...BASE_IMAGE_RATIOS, ...EXTRA_NANO_RATIOS] as const
+const EXTENDED_NANO_RATIOS = [...EXTENDED_BASE_RATIOS, ...EXTREME_NANO_RATIOS] as const
+
+/** The panel's base choices plus the ratios exposed by the resolved Nano model. */
+export function imageRatiosFor(model: string): readonly string[] {
+  if (modelFamily(model) !== 'nanobanana') return BASE_IMAGE_RATIOS
+  const id = familyIdOf(model)
+  if (/^(?:(?:gemini-)?nano-?banana-?2(?:\.\d+)?|gemini-3\.1-flash-image)(?:[-_.]|$)/.test(id)
+    && !/(?:^|-)lite(?:-|$)/.test(id)) {
+    return EXTENDED_NANO_RATIOS
+  }
+  return EXTENDED_BASE_RATIOS
+}
+
+export const ALL_IMAGE_RATIOS = EXTENDED_NANO_RATIOS
+
 /** Classify one upstream model id into its request-shaping family. */
 function describeFamily(model: string): FamilyDescription {
-  const id = model.trim()
+  const id = familyIdOf(model)
   if (/^gpt-image/i.test(id)) return { family: 'gpt-image', ...ENTRIES['gpt-image'] }
   if (/^dall-e/i.test(id)) return { family: 'dall-e', ...ENTRIES['dall-e'] }
   if (/^grok-imagine(?:-|$)/.test(id)) return { family: 'grok', ...ENTRIES.grok }
-  if (/^nanobanana/i.test(id) || NANOBANANA_GEMINI_IDS.has(id)) return { family: 'nanobanana', ...ENTRIES.nanobanana }
+  if (/^(?:gemini-)?nano-?banana/i.test(id) || NANOBANANA_GEMINI_IDS.has(id)) return { family: 'nanobanana', ...ENTRIES.nanobanana }
   if (/^(?:doubao-)?seedream/i.test(id)) return { family: 'seedream', ...ENTRIES.seedream }
   if (/^(?:sensenova[/:])?sensenova-u(?:\d|[-_.]|$)/i.test(id)) return { family: 'sensenova', ...ENTRIES.sensenova }
   if (/^(?:glm-image|cogview(?:-|$))/i.test(id)) return { family: 'zhipu', ...ENTRIES.zhipu }
@@ -178,8 +205,8 @@ export function describeModel(model: string): ModelCatalogEntry {
  *  image model. */
 export function isLikelyImageModelId(model: string): boolean {
   const family = describeModel(model).family
-  if (family === 'sensenova' || family === 'cloudflare') return true
-  return /(?:^|[-_.])(?:image|img|diffusion|flux|cogview|imagen|seedream|nanobanana|grok-imagine|dall-e|stable-diffusion|sdxl|pixart|kolors|ideogram|midjourney|recraft|hunyuan|jimeng|wanx|hidream|playground)(?:$|[-_.])/i.test(model.trim())
+  if (family !== 'unknown') return true
+  return /(?:^|[-_.])(?:image|img|diffusion|flux|cogview|imagen|seedream|nanobanana|grok-imagine|dall-e|stable-diffusion|sdxl|pixart|kolors|ideogram|midjourney|recraft|hunyuan|jimeng|wanx|hidream|playground)(?:$|[-_.])/i.test(familyIdOf(model))
 }
 
 /** The family a model id routes its request through. */

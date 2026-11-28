@@ -59,7 +59,7 @@ import {
   readGenerationSettings,
   writeGenerationSettings,
 } from './generation-settings.ts'
-import { describeModel, promptCharLimit } from '../model-catalog.ts'
+import { BASE_IMAGE_RATIOS, describeModel, imageRatiosFor, promptCharLimit } from '../model-catalog.ts'
 import { CHAT_IMAGE_EVENT, type ChatImageEventDetail, type ConversationService } from './conversation-sync.ts'
 import { useConversationImageAttachment } from './use-conversation-image-attachment.tsx'
 import { ConversationSessionPicker } from './ConversationSessionPicker.tsx'
@@ -1484,7 +1484,7 @@ export function ImageGenPanel(props: {
     const baseRequest: Omit<GenerateRequest, 'model' | 'channelId'> = {
       mode: tab === 'edit' ? 'edit' : 'text',
       prompt: promptText,
-      size,
+      size: activeSizes.some(option => option === size) ? size : 'auto',
       quality,
       n: count,
       detail,
@@ -2276,6 +2276,13 @@ export function ImageGenPanel(props: {
 
   const editTargetChoices = (compareEnabled ? compareModels.map(modelChoiceFromKey).filter((choice): choice is ModelPickerValue => choice !== undefined) : [resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)])
     .filter(choice => modeGroups.some(group => group.id === choice.channelId && group.models.includes(choice.model)))
+  const targetRatios = editTargetChoices.map(choice => imageRatiosFor(
+    config?.channels?.find(channel => channel.id === choice.channelId)?.models.find(mapping => mapping.alias === choice.model)?.id ?? choice.model,
+  ))
+  const activeSizes = SIZES.filter(option => option === 'auto' || (targetRatios.length > 0
+    ? targetRatios.every(ratios => ratios.includes(option))
+    : (BASE_IMAGE_RATIOS as readonly string[]).includes(option)))
+  const activeSize = activeSizes.some(option => option === size) ? size : 'auto'
   const editLimit = editTargetChoices.length > 0 ? Math.min(...editTargetChoices.map(referenceLimitForChoice)) : EDIT_REFERENCE_LIMIT
   const referencePolicyWarning = tab === 'edit' && editReferences.images.length > editLimit ? tt('edit.modelLimit', { count: editLimit }) : null
   const generateDisabled = submitting || modeModels.length === 0 || promptOverLimit || (tab === 'edit' && (editReferences.reading || referencePolicyWarning !== null))
@@ -3180,14 +3187,14 @@ export function ImageGenPanel(props: {
               <div className={css.paramGroup}>
                 <span className={css.paramLabel}>{tt('params.size')}</span>
                 <div className={css.optionGrid}>
-                  {SIZES.map(option => (
+                  {activeSizes.map(option => (
                     <Pill
                       key={option}
-                      active={size === option}
+                      active={activeSize === option}
                       onClick={() => { setSize(option) }}
                       className={css.optionPill}
                     >
-                      {tt(SIZE_KEYS[option] ?? 'size.auto')}
+                      {SIZE_KEYS[option] === undefined ? option : tt(SIZE_KEYS[option])}
                     </Pill>
                   ))}
                 </div>

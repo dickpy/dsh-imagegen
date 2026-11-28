@@ -20,6 +20,7 @@ import { CardForm, booleanField, numberField, secretField, textField, type CardA
 import { ChannelsForm, type ChannelDraft, type ChannelsFormActions, type ChannelsFormState } from './channels-form.ts'
 import { ImageGenApi } from './api.ts'
 import type { ImageGenScope } from './settings-scope.ts'
+import { validImageExtraBody } from '../image-extra-body.ts'
 import { describeModel } from '../model-catalog.ts'
 import { IMAGE_MODEL_API, PLUGIN_VERSION, PRESETS_API, PROMPT_ENHANCE_API, USAGE_API, CANVAS_SKILL_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDER_DISPLAY_NAMES, DEFAULT_SUBSCRIPTION_MODELS, EXPERIMENTAL_SUBSCRIPTION_PROVIDERS, isChatCompletionsUrl, isSubscriptionProvider, resolveChannelProtocol, type ModelMapping, type PresetProviderView, type SubscriptionProvider } from '../protocol.ts'
 import type { ImageGenKey } from './locales.ts'
@@ -1715,6 +1716,21 @@ function ChannelEditor(props: {
   const imageProtocol = resolveChannelProtocol(channel.apiUrl, channel.protocol) !== 'chat-completions'
   const watermarkModels = imageProtocol ? channel.models.filter(model => describeModel(model.id.trim() || model.alias).supportsWatermarkToggle) : []
   const promptExtendModels = imageProtocol ? channel.models.filter(model => describeModel(model.id.trim() || model.alias).supportsPromptExtend) : []
+  const initialExtraBody = channel.extraBody === undefined ? '' : JSON.stringify(channel.extraBody, null, 2)
+  const [extraBodyDraft, setExtraBodyDraft] = useState(initialExtraBody)
+  const [extraBodyInvalid, setExtraBodyInvalid] = useState(false)
+  const applyExtraBody = (): void => {
+    try {
+      const extra: unknown = extraBodyDraft.trim() === '' ? {} : JSON.parse(extraBodyDraft)
+      if (!validImageExtraBody(extra)) { setExtraBodyInvalid(true); return }
+      const value = Object.keys(extra).length === 0 ? undefined : extra
+      props.onPatch({ extraBody: value })
+      setExtraBodyDraft(value === undefined ? '' : JSON.stringify(value, null, 2))
+      setExtraBodyInvalid(false)
+    } catch {
+      setExtraBodyInvalid(true)
+    }
+  }
   const [keyDraft, setKeyDraft] = useState('')
   const [candidates, setCandidates] = useState<string[] | null>(null)
   const [detecting, setDetecting] = useState(false)
@@ -1897,6 +1913,25 @@ function ChannelEditor(props: {
           </div>
         </div>
         <p className={css.fieldHint}>{t('channels.protocolHint')}</p>
+        {imageProtocol ? <details className={css.editorField}>
+          <summary className={css.inlineDisclosure}>{t('channels.extraBody')}</summary>
+          <textarea
+            className={extraBodyInvalid ? css.inputInvalid : css.input}
+            rows={5}
+            aria-label={t('channels.extraBody')}
+            aria-invalid={extraBodyInvalid || undefined}
+            spellCheck={false}
+            disabled={!props.writable}
+            placeholder={'{"resolution":"2K","image_size":null}'}
+            value={extraBodyDraft}
+            onChange={event => { setExtraBodyDraft(event.target.value); setExtraBodyInvalid(false) }}
+          />
+          <p className={css.fieldHint} role={extraBodyInvalid ? 'alert' : undefined}>
+            {t(extraBodyInvalid ? 'channels.extraBodyInvalid' : 'channels.extraBodyHint')}
+          </p>
+          <button type="button" className={css.addModel} disabled={!props.writable || extraBodyDraft === initialExtraBody}
+            onClick={applyExtraBody}>{t('channels.extraBodyApply')}</button>
+        </details> : null}
         <label className={css.checkboxRow}>
           <input type="checkbox" checked={channel.apiUrlFull} disabled={!props.writable} onChange={event => { props.onPatch({ apiUrlFull: event.target.checked }) }} />
           <span>{t('channels.apiUrlFull')}</span>

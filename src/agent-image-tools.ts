@@ -6,7 +6,7 @@ import type { ToolResult, ToolResultView } from '@deepseek-ai/dsh-tools'
 import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-tools'
-import { describeModel } from './model-catalog.ts'
+import { describeModel, imageRatiosFor } from './model-catalog.ts'
 import { ImageGenError } from './engine.ts'
 import type { ImageGenerationRuntime, RuntimeChannel } from './generation-runtime.ts'
 import { detectImageMime } from './image-format.ts'
@@ -197,7 +197,7 @@ export async function submitAgentImageEdit(
     channelId: picked.channel.id,
     channel: picked.channel.name,
     prompt: input.prompt.trim(),
-    size: ['1:1', '3:4', '4:3', '9:16', '2:3', '3:2', '16:9', '21:9'].reduce((best, ratio) => {
+    size: imageRatiosFor(picked.upstream).reduce((best, ratio) => {
       const distance = (value: string): number => { const [w, h] = value.split(':').map(Number); return Math.abs(Math.log(w! / h!) - Math.log(input.sourceImage.width / input.sourceImage.height)) }
       return distance(ratio) < distance(best) ? ratio : best
     }),
@@ -375,6 +375,7 @@ export function registerAgentImageTools(ctx: Context, runtime: ImageGenerationRu
           quality: args.quality ?? 'auto',
           n: Math.min(4, Math.max(1, args.count ?? 1)),
           detail: args.detail ?? '',
+          toolOverrides: (['size', 'quality', 'detail'] as const).filter(key => args[key] !== undefined),
         })
         return taskResult(args.wait_for_completion === false ? task : await waitForTask(task.id, exec.signal))
       },
@@ -423,6 +424,7 @@ export function registerAgentImageTools(ctx: Context, runtime: ImageGenerationRu
           quality: args.quality ?? 'auto',
           n: Math.min(4, Math.max(1, args.count ?? 1)),
           detail: args.detail ?? '',
+          toolOverrides: (['size', 'quality', 'detail'] as const).filter(key => args[key] !== undefined),
           image: imageDataUrl(reference!),
           ...extra.length === 0 ? {} : { images: extra.map(image => imageDataUrl(image)) },
           ...reference!.ref.name === undefined ? {} : { refName: reference!.ref.name },
