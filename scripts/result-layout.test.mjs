@@ -7,7 +7,7 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { planResultLayout } from '../src/client/result-layout.ts'
+import { canUseDynamicLayout, planResultLayout } from '../src/client/result-layout.ts'
 
 const plan = count => planResultLayout({ count })
 
@@ -75,4 +75,22 @@ test('measured portrait batches use the widest readable columns', () => {
 
   const five = planResultLayout({ count: 5, aspects: [portrait, portrait, portrait, portrait, portrait], width: 1000 })
   assert.deepEqual(five.rows, [[0, 1, 2], [3, 4]], 'five portraits keep a balanced 3+2 last row')
+})
+
+test('dynamic rows wait for every card shape', () => {
+  const pendingFour = { count: 4, aspects: [undefined, undefined, undefined, undefined], width: 1000 }
+  assert.equal(canUseDynamicLayout(pendingFour), false, 'four loading cards keep the fixed 2x2 grid')
+  assert.equal(canUseDynamicLayout({ ...pendingFour, aspects: [0.8, 0.8, undefined, 0.8] }), false, 'one unfinished card keeps the fixed sheet')
+  assert.equal(canUseDynamicLayout({ ...pendingFour, aspects: [0.8, 0.8, 0.8, 0.8] }), false, 'four measured cards keep the fixed 2x2 grid')
+  assert.deepEqual(planResultLayout({ count: 4, aspects: [0.8, 0.8, 0.8, 0.8], width: 1000 }).rows, [[0, 1], [2, 3]])
+  assert.equal(canUseDynamicLayout({ ...pendingFour, aspects: [16 / 9, 16 / 9, 16 / 9, 16 / 9] }), false, 'four landscape cards keep the fixed 2x2 sheet')
+  assert.equal(canUseDynamicLayout({ ...pendingFour, width: 0 }), false, 'unmeasured sheets stay fixed')
+  assert.equal(canUseDynamicLayout({ count: 3, aspects: [0.8, 0.8, 0.8], width: 1000 }), true, 'three measured portraits may go dynamic')
+  assert.equal(canUseDynamicLayout({ count: 2, aspects: [0.8, 0.8], width: 1000 }), false, 'pairs always compare side by side')
+})
+
+test('pending four-card boards keep the fixed grid in a narrow panel', () => {
+  const pending = [undefined, undefined, undefined, undefined]
+  assert.deepEqual(planResultLayout({ count: 4, aspects: pending, width: 300 }).rows, [[0, 1], [2, 3]])
+  assert.deepEqual(planResultLayout({ count: 3, aspects: [undefined, undefined, undefined], width: 300 }).rows, [[0, 1], [2]])
 })

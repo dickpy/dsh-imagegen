@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type Key, type ReactNode } from 'react'
 import type { GeneratedImage } from '../protocol.ts'
-import { planResultLayout } from './result-layout.ts'
+import { canUseDynamicLayout, planResultLayout } from './result-layout.ts'
 import css from './studio-results.module.css'
 
 export interface ResultImageSize {
@@ -34,8 +34,7 @@ export function ResultSheet({ items, renderCard }: {
   const aspects = sizes.map(size => size === undefined ? undefined : size.width / size.height)
   const layout = planResultLayout({ count: items.length, aspects, width: sheetWidth })
   const { rows, scroll } = layout
-  const allLandscape = aspects.every(aspect => aspect !== undefined && aspect >= 1.2)
-  const dynamic = sheetWidth > 0 && items.length > 2 && !(allLandscape && items.length <= 4)
+  const dynamic = canUseDynamicLayout({ count: items.length, aspects, width: sheetWidth })
   const landscapePair = items.length === 2 && sizes.every(size => size !== undefined && size.width > size.height)
 
   useEffect(() => {

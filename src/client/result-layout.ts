@@ -46,39 +46,30 @@ export interface ResultLayout {
   scroll: boolean
 }
 
+/** The familiar fixed table. Also the fallback until every card has a shape. */
+function fixedResultLayout(count: number): ResultLayout {
+  if (count === 2) return { rows: [[0, 1]], scroll: false }
+  if (count === 3) return { rows: [[0, 1], [2]], scroll: false }
+  if (count === 4) return { rows: [[0, 1], [2, 3]], scroll: false }
+  if (count === 5) return { rows: [[0, 1, 2], [3, 4]], scroll: false }
+  if (count === 6) return { rows: [[0, 1, 2], [3, 4, 5]], scroll: false }
+  return { rows: chunkRows(count, 3), scroll: true }
+}
+
 /** Decide the row split for the current count. */
 export function planResultLayout(input: ResultLayoutInput): ResultLayout {
   const count = Math.max(0, Math.trunc(input.count))
   if (count === 0) return { rows: [], scroll: false }
   if (count === 1) return { rows: [[0]], scroll: false }
 
-  const aspects = Array.from({ length: count }, (_, index) => normalizeAspect(input.aspects?.[index]))
   const width = Math.max(0, input.width ?? 0)
   const gap = input.gap ?? RESULT_GAP
 
-  // Until the sheet is measured, keep the familiar fixed table. The same table
-  // is also the best arrangement for a set made entirely of landscape pictures.
-  if (width <= 0) {
-    if (count === 2) return { rows: [[0, 1]], scroll: false }
-    if (count === 3) return { rows: [[0, 1], [2]], scroll: false }
-    if (count === 4) return { rows: [[0, 1], [2, 3]], scroll: false }
-    if (count === 5) return { rows: [[0, 1, 2], [3, 4]], scroll: false }
-    if (count === 6) return { rows: [[0, 1, 2], [3, 4, 5]], scroll: false }
-    return { rows: chunkRows(count, 3), scroll: true }
-  }
+  // Until every card has a measured shape, keep the familiar fixed table.
+  // This is what keeps four loading cards as a 2x2 grid instead of one column.
+  if (!canUseDynamicLayout({ count, aspects: input.aspects, width, gap })) return fixedResultLayout(count)
 
-  // A pair is a comparison: keep both cards in the same row even when one is
-  // portrait, so the two versions stay directly comparable. The narrow
-  // all-landscape case still stacks via the stylesheet's container query.
-  if (count === 2) return { rows: [[0, 1]], scroll: false }
-
-  const allLandscape = aspects.every(aspect => aspect >= WIDE_ASPECT)
-  if (allLandscape && count <= 4) {
-    if (count === 2) return { rows: [[0, 1]], scroll: false }
-    if (count === 3) return { rows: [[0, 1], [2]], scroll: false }
-    return { rows: [[0, 1], [2, 3]], scroll: false }
-  }
-
+  const aspects = Array.from({ length: count }, (_, index) => normalizeAspect(input.aspects?.[index]))
   const columns = chooseColumns(count, aspects, width, gap)
   const rows = chunkRows(count, columns)
   return { rows, scroll: count > 6 || rows.length > 2 }
@@ -110,6 +101,28 @@ function chunkRows(count: number, columns: number): number[][] {
     rows.push(Array.from({ length: Math.min(size, count - start) }, (_, offset) => start + offset))
   }
   return rows
+}
+
+/**
+ * Dynamic rows need a measured shape for every card. Pending, failed and
+ * partially hydrated cards have no aspect yet, so they keep the fixed table
+ * instead of collapsing to a zero-height media box (the 2x2 loading grid).
+ */
+export function canUseDynamicLayout(input: ResultLayoutInput): boolean {
+  const count = Math.max(0, Math.trunc(input.count))
+  if (count <= 2) return false
+  // Four-image batches keep the familiar 2x2 grid; the dynamic column search
+  // can otherwise collapse into a single vertical column in a narrow panel.
+  if (count === 4) return false
+  if (Math.max(0, input.width ?? 0) <= 0) return false
+  const aspects = input.aspects ?? []
+  let allLandscape = true
+  for (let index = 0; index < count; index += 1) {
+    const aspect = aspects[index]
+    if (typeof aspect !== 'number' || !Number.isFinite(aspect) || aspect <= 0) return false
+    if (aspect < WIDE_ASPECT) allLandscape = false
+  }
+  return !(allLandscape && count <= 4)
 }
 
 /** Unknown shapes count as square: they must not decide the split alone. */
