@@ -15,8 +15,14 @@
   gap: 12px;
   width: 100%;
   min-width: 0;
-  padding: 52px 20px 20px;
+  padding: 12px 20px 20px;
   color: var(--dsw-alias-label-primary);
+}
+
+/* The task tray is an absolute overlay at the canvas top-right. Leave room
+   for it in the toolbar so the result title and every action sit in one row. */
+.board[data-task-tray='true'] .toolbar {
+  padding-right: 184px;
 }
 
 .toolbar {
