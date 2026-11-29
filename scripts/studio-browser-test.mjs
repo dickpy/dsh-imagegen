@@ -35,7 +35,7 @@ const server = createServer(async (req, res) => {
       const fail = body.prompt === 'text run' && body.channelId === 'one' && body.model === 'gpt-image-2' && requests.filter(r => r.prompt === body.prompt && r.channelId === body.channelId && r.model === body.model).length === 1
       task.status = fail ? 'failed' : 'completed'; task.error = fail ? 'fixture upstream timeout' : undefined
       if (!fail) task.result = { images: Array.from({ length: body.n }, () => ({ b64, mime: 'image/png', width: 640, height: 480, model: body.model, channel: task.request.channel, durationMs: 1234 })) }
-    }, body.mode === 'edit' ? 1900 : 100)
+    }, body.mode === 'edit' ? 1900 : body.prompt === 'text run' ? 650 : 100)
     return json(res, { ok: true, task })
   }
   if (path.endsWith('/tasks/list')) return json(res, { ok: true, tasks: tasks.slice(0, terminalCap).map(({ result, ...task }) => ({ ...task, request: { ...task.request, image: undefined, images: undefined, mask: undefined }, resultAvailable: !!result })) })
@@ -74,6 +74,10 @@ try {
   await check('one', 'gpt-image-2.5-flare').check()
   await check('one', 'gpt-image-2').check()
   await page.getByRole('button', { name: '开始生成', exact: true }).click()
+  await waitFor(async () => await slots().count() === 3, 'comparison slots appear immediately')
+  const pendingMedia = await slots().first().locator('[data-result-media]').boundingBox()
+  assert.ok(pendingMedia !== null && pendingMedia.height > 180, 'pending cards keep a full-height media area')
+  assert.equal(await board().locator('[data-generation-animation]').count(), 3, 'every pending card shows the generation animation')
   await waitFor(async () => await slots().count() === 3 && await slots().locator('[data-result-meta]').count() === 2, 'initial comparison settles with one failed card')
   assert.deepEqual(requests.slice(0, 3).map(r => `${r.channelId}/${r.model}`), ['one/gpt-image-2', 'one/gpt-image-2.5-flare', 'two/gpt-image-2'])
   const ids = await slots().evaluateAll(elements => elements.map(el => el.dataset.studioSlot))

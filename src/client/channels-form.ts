@@ -67,7 +67,7 @@ export interface ChannelsFormActions {
   /** Stage the default image-model alias. */
   setDefaultModel: (model: string) => void
   /** Write every staged edit, then re-seed from what the Host accepted. */
-  commit: () => Promise<void>
+  commit: () => Promise<boolean>
   /** Drop every staged edit. */
   discard: () => void
 }
@@ -271,10 +271,10 @@ export class ChannelsForm {
    * Write every staged edit, then re-seed from what the Host accepted.
    * @returns settlement after the write settles.
    */
-  async commit(): Promise<void> {
-    if (this.saving) return
+  async commit(): Promise<boolean> {
+    if (this.saving) return false
     const ops = this.planOps()
-    if (ops.length === 0) return
+    if (ops.length === 0) return true
     this.saving = true
     this.failed = false
     this.publish()
@@ -285,8 +285,10 @@ export class ChannelsForm {
       this.stagedDefault = null
       this.stagedDefaultModel = null
       this.failed = false
+      return true
     } catch {
       this.failed = true
+      return false
     } finally {
       this.saving = false
       this.publish()

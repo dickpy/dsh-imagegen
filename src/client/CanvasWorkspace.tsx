@@ -67,6 +67,17 @@ const MIN_NODE_WIDTH = 96
 const MIN_NODE_HEIGHT = 64
 /** Upper bound on the nodes one menu action may cover (mirrors the host cap). */
 const MAX_BATCH_SKILL_NODES = 12
+/** Browser-persisted minimap visibility; defaults open on first visit. */
+const MINIMAP_STORAGE_KEY = 'dsh-imagegen:canvas-minimap'
+
+function readMinimapOpen(): boolean {
+  try {
+    const value = window.localStorage.getItem(MINIMAP_STORAGE_KEY)
+    return value === null ? true : value === '1'
+  } catch {
+    return true
+  }
+}
 
 interface CanvasWorkspaceProps {
   api: ImageGenApi
@@ -1161,7 +1172,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [createMenu, setCreateMenu] = useState<{ screen: Point; world: Point } | null>(null)
   const [nodeAddMenu, setNodeAddMenu] = useState<{ nodeId: string; nodeType: CanvasNode['type']; screen: Point } | null>(null)
-  const [minimapOpen, setMinimapOpen] = useState(true)
+  const [minimapOpen, setMinimapOpen] = useState(readMinimapOpen)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [posterTarget, setPosterTarget] = useState<{ canvasId: string; nodeId: string } | null>(null)
   const [maskTargetId, setMaskTargetId] = useState<string | null>(null)
@@ -1374,6 +1385,17 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
 
   documentRef.current = document
   selectedIdsRef.current = selectedIds
+
+  // Mirror the active canvas and selection to the host so Agent tools can act
+  // on what the user is looking at without asking them to describe it. Viewport
+  // pan/zoom updates are debounced; the host only needs the latest snapshot.
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const current = documentRef.current
+      void api.canvasPresence(current === null ? null : { document: current, selectedIds: [...selectedIds] }).catch(() => { /* non-critical mirror */ })
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [api, document, selectedIds])
 
   // ------------------------------------------------------------ utilities
 
@@ -2851,6 +2873,42 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     setSelectedIds(new Set())
   }, [canvasCenter, createImageNode, mutate])
 
+  /** Right-click paste must read the OS clipboard, not just the internal node
+   *  clipboard: users copy an image in another app and expect the canvas menu
+   *  to take it. Keyboard paste already sees ClipboardEvent.files; this is the
+   *  programmatic equivalent, with the internal clipboard as fallback. */
+  const pasteFromClipboard = useCallback(async (position?: Point): Promise<void> => {
+    try {
+      if (typeof navigator.clipboard?.read === 'function') {
+        const items = await navigator.clipboard.read()
+        const files: File[] = []
+        for (const item of items) {
+          const type = item.types.find(candidate => candidate.startsWith('image/'))
+          if (type === undefined) continue
+          const blob = await item.getType(type)
+          files.push(new File([blob], `clipboard.${type.slice('image/'.length)}`, { type }))
+        }
+        if (files.length > 0) {
+          const assets = await Promise.all(files.map(async file => {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(String(reader.result))
+              reader.onerror = () => reject(new Error('读取图片失败'))
+              reader.readAsDataURL(file)
+            })
+            const dimensions = await readImageSize(dataUrl)
+            return api.canvasUpload(dataUrl, dimensions.width, dimensions.height, { origin: 'upload', originId: file.name })
+          }))
+          addAssets(assets, position ?? canvasCenter())
+          return
+        }
+      }
+    } catch {
+      // Clipboard permission/API unavailable: fall through to node paste.
+    }
+    pasteClipboard(position)
+  }, [addAssets, api, canvasCenter, pasteClipboard])
+
   useEffect(() => {
     if (importRequest === undefined) {
       processedImport.current = ''
@@ -4096,7 +4154,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
         items.push({ label: tt('canvas.addImage'), icon: 'image', action: () => setPickerOpen(true) })
         items.push({ label: tt('canvas.addTextNode'), icon: 'text', action: () => placeNewNode(createTextNode(contextMenu.world)) })
         items.push({ label: tt('canvas.addSketchNode'), icon: 'sketch', action: () => placeNewNode(createSketchNode(contextMenu.world)) })
-        items.push({ label: tt('canvas.paste'), icon: 'duplicate', action: () => pasteClipboard(contextMenu.world) })
+        items.push({ label: tt('canvas.paste'), icon: 'duplicate', action: () => { void pasteFromClipboard(contextMenu.world) } })
         items.push({ label: tt('canvas.fitView'), icon: 'fit', action: fitView })
       }
       return <div className={css.contextMenu} style={{ left: contextMenu.screen.x, top: contextMenu.screen.y }} data-canvas-no-zoom="" role="menu">
@@ -4454,7 +4512,11 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     </div> : null}
 
     <div className={css.zoomDock} data-canvas-no-zoom="">
-      <IconButton name="minimap" label={minimapOpen ? tt('canvas.minimapClose') : tt('canvas.minimapOpen')} active={minimapOpen} onClick={() => setMinimapOpen(previous => !previous)} />
+      <IconButton name="minimap" label={minimapOpen ? tt('canvas.minimapClose') : tt('canvas.minimapOpen')} active={minimapOpen} onClick={() => setMinimapOpen(previous => {
+        const next = !previous
+        try { window.localStorage.setItem(MINIMAP_STORAGE_KEY, next ? '1' : '0') } catch { /* storage unavailable */ }
+        return next
+      })} />
       <IconButton name="fit" label={tt('canvas.fitView')} onClick={fitView} />
       <input
         type="range"

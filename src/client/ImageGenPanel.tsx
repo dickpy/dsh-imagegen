@@ -1183,9 +1183,10 @@ export function ImageGenPanel(props: {
 
   // A wheel step can select a record on another page. Once that page renders,
   // bring the active row into view inside the history list; otherwise the
-  // selection changes off-screen and the sidebar looks stuck.
+  // selection changes off-screen and the sidebar looks stuck. Only page changes
+  // may move this list: a wheel over the result sheet must not make the
+  // history scrollbar drift while the user is reading it.
   useEffect(() => {
-    if (viewingHistoryId === null) return
     const list = historyListRef.current
     if (list === null) return
     const reveal = (): void => {
@@ -1200,7 +1201,7 @@ export function ImageGenPanel(props: {
     }
     const timer = window.setTimeout(reveal, 0)
     return () => window.clearTimeout(timer)
-  }, [viewingHistoryId, visibleHistoryPage])
+  }, [visibleHistoryPage])
 
   const syncHistory = (entries: HistoryEntry[]): void => {
     setHistory(entries)

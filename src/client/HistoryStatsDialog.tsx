@@ -1,12 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRight, X } from 'lucide-react'
+import { ArrowRight, CalendarDays, Flame, Sparkles, TrendingUp, X } from 'lucide-react'
 import type { GeneratedImage, HistoryEntry } from '../protocol.ts'
 import { ImageGenApiError, type ImageGenApi } from './api.ts'
 import { openImageGenConfig } from './config-entry.tsx'
 import { tt } from './helpers.ts'
 import { renderHistoryShareCard, SHARE_CARD_STYLES, statsDateRange, statsDateTick, type ShareCardStyle } from './history-share-card.ts'
-import { historyStats, type HistoryStats, type StatsPeriod } from './history-stats.ts'
+import { historyHeatmap, historyStats, type HistoryHeatmap, type HistoryStats, type StatsPeriod } from './history-stats.ts'
 import { copyGeneratedImage } from './image-clipboard.ts'
 import { bytesFromBase64, downloadBlob, imageExtension } from './result-board.ts'
 import css from './history-stats.module.css'
@@ -73,6 +73,30 @@ function StatsChart({ stats }: { stats: HistoryStats }) {
   </div>
 }
 
+const HEATMAP_WEEKDAYS = ['stats.weekdayMon', '', 'stats.weekdayWed', '', 'stats.weekdayFri', '', ''] as const
+
+function StatsHeatmap({ heatmap }: { heatmap: HistoryHeatmap }) {
+  const level = (count: number): number => count === 0 ? 0 : Math.min(4, 1 + Math.floor(count / Math.max(1, heatmap.peak) * 3.999))
+  return <div className={css.heatmap} data-stats-heatmap="">
+    <div className={css.heatmapBody}>
+      <div className={css.heatmapWeekdays} aria-hidden="true">
+        {HEATMAP_WEEKDAYS.map((key, index) => <span key={index}>{key === '' ? '' : tt(key)}</span>)}
+      </div>
+      <div className={css.heatmapGrid} role="grid" aria-label={tt('stats.heatmapTitle')}>
+        {heatmap.weeks.flatMap(week => week.map(day => {
+          const label = tt('stats.heatmapDay', { date: `${day.date.getFullYear()}-${String(day.date.getMonth() + 1).padStart(2, '0')}-${String(day.date.getDate()).padStart(2, '0')}`, count: day.count })
+          return <span key={day.date.getTime()} className={css.heatmapDay} role="gridcell" aria-label={label} title={label} data-level={day.future ? undefined : level(day.count)} data-future={day.future ? '' : undefined} />
+        }))}
+      </div>
+    </div>
+    <div className={css.heatmapLegend} aria-hidden="true">
+      <span>{tt('stats.heatmapLess')}</span>
+      {[0, 1, 2, 3, 4].map(step => <i key={step} data-level={step} />)}
+      <span>{tt('stats.heatmapMore')}</span>
+    </div>
+  </div>
+}
+
 const styleLabels = {
   cream: 'stats.styleCream',
   lavender: 'stats.styleLavender',
@@ -87,6 +111,8 @@ export function HistoryStatsDialog({ entries, ...context }: ShareContext & { ent
   const [uploading, setUploading] = useState(false)
   const card = rendered?.style === style ? rendered : null
   const stats = useMemo(() => historyStats(entries, period, new Date()), [entries, period])
+  const heatmap = useMemo(() => historyHeatmap(entries, new Date()), [entries])
+  const average = stats.days.length === 0 ? 0 : Math.round((stats.total / stats.days.length) * 10) / 10
   useEffect(() => {
     if (snapshot === null) return
     let current = true
@@ -99,25 +125,38 @@ export function HistoryStatsDialog({ entries, ...context }: ShareContext & { ent
 
   return <ShareDialog title={tt(snapshot === null ? 'stats.title' : 'stats.share')} onClose={context.onClose} compact={snapshot !== null}>
     {snapshot === null ? <>
-      <div className={css.periodRow}>
-        <p>{statsDateRange(stats.days)}</p>
-        <div className={css.period} role="group" aria-label={tt('stats.period')}>
-          {(['week', 'month'] as const).map(option => <button type="button" key={option} aria-pressed={option === period}
-            onClick={() => { setPeriod(option) }}>{tt(option === 'week' ? 'stats.week' : 'stats.month')}</button>)}
+      <div className={css.hero}>
+        <div className={css.periodRow}>
+          <p>{statsDateRange(stats.days)}</p>
+          <div className={css.period} role="group" aria-label={tt('stats.period')}>
+            {(['week', 'month'] as const).map(option => <button type="button" key={option} aria-pressed={option === period}
+              onClick={() => { setPeriod(option) }}>{tt(option === 'week' ? 'stats.week' : 'stats.month')}</button>)}
+          </div>
+        </div>
+        <div className={css.heroBody}>
+          <div className={css.totalBlock}>
+            <span className={css.eyebrow}>{tt(period === 'week' ? 'stats.week' : 'stats.month')} · {tt('stats.total')}</span>
+            <div className={css.total}><strong>{stats.total.toLocaleString()}</strong> <b>{tt('stats.imageUnit')}</b></div>
+            <span className={css.heroHint}>{tt('stats.totalHint')}</span>
+          </div>
+          <div className={css.tiles}>
+            <div className={css.tile}><CalendarDays size={16} aria-hidden="true" /><span>{tt('stats.active')}</span><strong>{stats.activeDays}<small>{tt('stats.dayUnit')}</small></strong></div>
+            <div className={css.tile}><Flame size={16} aria-hidden="true" /><span>{tt('stats.peak')}</span><strong>{stats.peak}<small>{tt('stats.imageUnit')}</small></strong></div>
+            <div className={css.tile}><Sparkles size={16} aria-hidden="true" /><span>{tt('stats.streak')}</span><strong>{stats.streak}<small>{tt('stats.dayUnit')}</small></strong></div>
+            <div className={css.tile}><TrendingUp size={16} aria-hidden="true" /><span>{tt('stats.average')}</span><strong>{average}<small>{tt('stats.imageUnit')}</small></strong></div>
+          </div>
         </div>
       </div>
-      <div className={css.summary}>
-        <div>
-          <div className={css.total}><strong>{stats.total.toLocaleString()}</strong> <b>{tt('stats.imageUnit')}</b></div>
-          <span>{tt('stats.total')}</span>
-        </div>
-        <div className={css.secondary}>
-          <span>{tt('stats.active')} <strong>{stats.activeDays}</strong> {tt('stats.dayUnit')}</span>
-          <span>{tt('stats.peak')} <strong>{stats.peak}</strong> {tt('stats.imageUnit')}</span>
-        </div>
+      <div className={css.dashboard}>
+        <section className={css.panel} data-stats-chart="">
+          <div className={css.panelHead}><h3>{tt('stats.daily')}</h3><span>{tt('stats.dailyHint')}</span></div>
+          <StatsChart stats={stats} />
+        </section>
+        <section className={css.panel} data-stats-heatmap-panel="">
+          <div className={css.panelHead}><h3>{tt('stats.heatmapTitle')}</h3><span>{tt('stats.heatmapHint')}</span></div>
+          <StatsHeatmap heatmap={heatmap} />
+        </section>
       </div>
-      <h3 className={css.chartTitle}>{tt('stats.daily')}</h3>
-      <StatsChart stats={stats} />
       <div className={css.footer}>
         <button type="button" className={css.primary} data-share-stats="" onClick={() => { setSnapshot(stats) }}>
           {tt('stats.share')} <ArrowRight size={17} aria-hidden="true" />

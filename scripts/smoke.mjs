@@ -1629,10 +1629,36 @@ const skillLibraryFake = {
     }
   },
 }
+const presenceStore = new host.CanvasPresence()
+const canvasPresenceDocument = {
+  version: 2,
+  id: 'agent-canvas',
+  title: 'Agent canvas',
+  revision: 1,
+  viewport: { x: 0, y: 0, k: 1 },
+  background: 'blank',
+  nodes: [{
+    id: 'selected-image',
+    type: 'image',
+    title: 'Selected image',
+    x: 10,
+    y: 20,
+    width: 240,
+    height: 180,
+    metadata: {
+      status: 'success',
+      asset: { assetId: 'selected.png', url: '/api/dsh-imagegen/canvas/asset/selected.png', mime: 'image/png', bytes: pngBytes.length, width: 1, height: 1, origin: 'upload', name: 'selected.png' },
+    },
+  }],
+  connections: [],
+  createdAt: 1,
+  updatedAt: 1,
+}
 const routes = host.makeRoutes({
   settings: seam,
   settingsNamespace: 'imagegen',
   subscriptions: subscriptionFake,
+  presence: presenceStore,
   resolve: () => ({ apiUrl: `http://127.0.0.1:${upstreamPort}/v1`, apiKey: 'sk-test' }),
   // The card sends an unsaved draft; the route must resolve through it.
   resolvePrompt: (override) => ({
@@ -2180,6 +2206,15 @@ await check('C6d data-folder route resolves the host directory (no spawn in test
   assert.ok(String(gallery.body.path).endsWith(join('dsh-imagegen', 'gallery')), 'gallery reveal keeps its own folder')
 })
 
+await check('C6f canvas presence mirrors the browser selection for Agent tools', async () => {
+  const updated = await post('/api/dsh-imagegen/canvas/presence', { document: canvasPresenceDocument, selectedIds: ['selected-image'] })
+  assert.equal(updated.body.ok, true)
+  assert.equal(presenceStore.read()?.document.id, 'agent-canvas')
+  assert.deepEqual(presenceStore.read()?.selectedIds, ['selected-image'])
+  await post('/api/dsh-imagegen/canvas/presence', { clear: true })
+  assert.equal(presenceStore.read(), null)
+})
+
 await check('C6e storage test route signs and uploads a probe object', async () => {
   const uploads = []
   const probe = createServer(async (req, res) => {
@@ -2257,6 +2292,13 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
         return ref
       })
     },
+    async saveImage(image) {
+      assert.equal(image.mediaType, 'image/png', 'canvas attachments keep their image media type')
+      const attachmentId = `attachment-${++serial}`
+      const ref = { attachmentId, mediaType: image.mediaType, bytes: image.data.byteLength, width: 1, height: 1, name: image.name }
+      saved.set(attachmentId, { ref, data: image.data })
+      return ref
+    },
     async readImage(ref) {
       lastReadImageAttachmentId = ref.attachmentId
       const storedImage = saved.get(ref.attachmentId)
@@ -2282,6 +2324,7 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
     }),
     { append: async () => [] },
   )
+  presenceStore.update({ document: canvasPresenceDocument, selectedIds: ['selected-image'] })
   const dispose = host.registerAgentImageTools({
     tools: { register: definition => { tools.set(definition.name, definition); return () => { tools.delete(definition.name) } } },
     attachments: attachmentStore,
@@ -2297,7 +2340,10 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
       apiKey: 'configured',
       models: [{ alias: 'gpt-image-2', id: 'gpt-image-2' }],
     }],
-  }))
+  }), {
+    presence: presenceStore,
+    canvas: { readAsset: async file => file === 'selected.png' ? { data: pngBytes, mime: 'image/png' } : undefined },
+  })
   try {
     const generated = await tools.get('generate_image').execute({ prompt: 'a mismatch cat', size: '1:1', quality: '4k', detail: 'standard' }, { agent })
     assert.equal(generated.status, 'completed', 'the Agent tool waits for the task to finish')
@@ -2357,6 +2403,22 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
     assert.equal(referenced.status, 'completed', 'multi-reference edits complete')
     assert.equal(saved.size, 6)
     assert.equal(editImagePartCounts.at(-1), 3, 'the tool forwards source plus both extra references')
+
+    // #114: the canvas presence mirror turns the browser selection into Agent
+    // context, a real image preview, and an edit source.
+    const canvasState = await tools.get('canvas_state').execute({}, {})
+    assert.equal(canvasState.canvas_id, 'agent-canvas')
+    assert.equal(canvasState.selected.length, 1)
+    assert.equal(canvasState.selected[0].id, 'selected-image')
+    assert.equal(canvasState.nodes.length, 1)
+    const canvasView = await tools.get('view_canvas').execute({}, {})
+    assert.equal(canvasView.images.length, 1, 'the selected canvas image becomes a vision attachment')
+    const canvasViewMeta = tools.get('view_canvas').output.presentationMeta({}, canvasView)
+    assert.equal(canvasViewMeta.images.length, 1)
+    const canvasEdited = await tools.get('edit_image').execute({ prompt: 'edit this', source: 'canvas_selection', size: '3:2', quality: '2k' }, {})
+    assert.equal(canvasEdited.status, 'completed', 'edit_image accepts canvas_selection as its source')
+    assert.equal(canvasEdited.images.length, 1)
+    presenceStore.clear()
 
     const commands = new Map()
     const pending = new Map()

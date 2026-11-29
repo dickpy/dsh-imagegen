@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type Key, type ReactNode } from 'react'
 import type { GeneratedImage } from '../protocol.ts'
-import { planResultLayout } from './result-layout.ts'
+import { canUseDynamicLayout, planResultLayout } from './result-layout.ts'
 import css from './studio-results.module.css'
 
 export interface ResultImageSize {
@@ -23,6 +23,7 @@ export function ResultSheet({ items, renderCard }: {
   const [decodedSizes] = useState(() => new WeakMap<GeneratedImage, ResultImageSize>())
   const [, refresh] = useState(0)
   const [sheetWidth, setSheetWidth] = useState(0)
+  const [sheetHeight, setSheetHeight] = useState(0)
   const gridRef = useRef<HTMLDivElement | null>(null)
   const sizes = items.map(({ image }) => {
     if (image === undefined) return undefined
@@ -32,16 +33,18 @@ export function ResultSheet({ items, renderCard }: {
       : decodedSizes.get(image)
   })
   const aspects = sizes.map(size => size === undefined ? undefined : size.width / size.height)
-  const layout = planResultLayout({ count: items.length, aspects, width: sheetWidth })
+  const layout = planResultLayout({ count: items.length, aspects, width: sheetWidth, height: sheetHeight })
   const { rows, scroll } = layout
-  const allLandscape = aspects.every(aspect => aspect !== undefined && aspect >= 1.2)
-  const dynamic = sheetWidth > 0 && items.length > 2 && !(allLandscape && items.length <= 4)
+  const dynamic = canUseDynamicLayout({ count: items.length, aspects, width: sheetWidth })
   const landscapePair = items.length === 2 && sizes.every(size => size !== undefined && size.width > size.height)
 
   useEffect(() => {
     const node = gridRef.current
     if (node === null) return
-    const measure = (): void => { setSheetWidth(node.clientWidth) }
+    const measure = (): void => {
+      setSheetWidth(node.clientWidth)
+      setSheetHeight(node.clientHeight)
+    }
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(measure)

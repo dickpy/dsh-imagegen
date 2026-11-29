@@ -26,6 +26,7 @@ import { analyzeLayers, MAX_LAYER_IMAGE_BYTES } from './layer-analyzer.ts'
 import { normalizeImageModels } from './image-models.ts'
 import { ImageGenerationRuntime, type ChannelsView } from './generation-runtime.ts'
 import { appendHistory, clearHistory, listHistory, readHistoryImage, removeHistory } from './history-store.ts'
+import type { CanvasPresence } from './canvas-presence.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 import { appendGallery, clearGallery, listGallery, readGalleryImage, removeGallery, updateGalleryTags } from './gallery-store.ts'
 import { baseMime, canvasStore, CanvasConflictError, MAX_CANVAS_FILE_BYTES, mimeFromFileName, safeFileName, type CanvasFileInput, type CanvasImageInput, type CanvasStore } from './canvas-store.ts'
@@ -146,6 +147,8 @@ export interface ImageGenRoutesDeps {
   }
   /** Overrideable canvas backend, primarily for host integration tests. */
   canvas?: CanvasBackend
+  /** Browser mirror for the Agent canvas tools (absent on non-GUI hosts). */
+  presence?: CanvasPresence
   /** Overrideable template-library backend, primarily for host integration tests. */
   templates?: {
     list: (sourceId: string) => Promise<TemplateListResult>
@@ -1332,6 +1335,25 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           'cache-control': 'private, max-age=3600',
         })
         res.end(found.data)
+      },
+    },
+    // -------------------------------------------------- canvas presence
+    {
+      kind: 'exact',
+      path: CANVAS_API.presence,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        const body = await readJsonBody(req)
+        if (deps.presence !== undefined) {
+          if (body?.clear === true) deps.presence.clear()
+          else if (body?.document !== undefined && typeof body.document === 'object' && Array.isArray(body.selectedIds)) {
+            deps.presence.update({
+              document: body.document as CanvasDocument,
+              selectedIds: body.selectedIds.filter((id): id is string => typeof id === 'string'),
+            })
+          }
+        }
+        writeJson(res, 200, { ok: true })
       },
     },
     // ------------------------------------------------------ canvas list

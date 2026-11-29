@@ -20,7 +20,10 @@ const MIN_COLUMN_WIDTH = 160
 const MIN_MEDIA_HEIGHT = 160
 
 /** A single picture taller than this stops owning the whole panel. */
-const MAX_MEDIA_HEIGHT = 560
+const MAX_MEDIA_HEIGHT = 760
+
+/** Meta line reserved under every preview when fitting a row to the board. */
+const CARD_META_HEIGHT = 36
 
 /** A picture at least this wide counts as landscape. */
 const WIDE_ASPECT = 1.2
@@ -35,6 +38,8 @@ export interface ResultLayoutInput {
   aspects?: readonly (number | undefined)[]
   /** Measured sheet width in CSS pixels; 0 before the first measurement. */
   width?: number
+  /** Measured sheet height in CSS pixels; 0 when unknown. */
+  height?: number
   /** Gap override, for tests. */
   gap?: number
 }
@@ -46,46 +51,59 @@ export interface ResultLayout {
   scroll: boolean
 }
 
+/** The familiar fixed table; also the fallback until every card has a shape. */
+function fixedResultLayout(count: number): ResultLayout {
+  if (count === 2) return { rows: [[0, 1]], scroll: false }
+  if (count === 3) return { rows: [[0, 1], [2]], scroll: false }
+  if (count === 4) return { rows: [[0, 1], [2, 3]], scroll: false }
+  if (count === 5) return { rows: [[0, 1, 2], [3, 4]], scroll: false }
+  if (count === 6) return { rows: [[0, 1, 2], [3, 4, 5]], scroll: false }
+  return { rows: chunkRows(count, 3), scroll: true }
+}
+
 /** Decide the row split for the current count. */
 export function planResultLayout(input: ResultLayoutInput): ResultLayout {
   const count = Math.max(0, Math.trunc(input.count))
   if (count === 0) return { rows: [], scroll: false }
   if (count === 1) return { rows: [[0]], scroll: false }
 
-  const aspects = Array.from({ length: count }, (_, index) => normalizeAspect(input.aspects?.[index]))
   const width = Math.max(0, input.width ?? 0)
+  const height = Math.max(0, input.height ?? 0)
   const gap = input.gap ?? RESULT_GAP
 
-  // Until the sheet is measured, keep the familiar fixed table. The same table
-  // is also the best arrangement for a set made entirely of landscape pictures.
-  if (width <= 0) {
-    if (count === 2) return { rows: [[0, 1]], scroll: false }
-    if (count === 3) return { rows: [[0, 1], [2]], scroll: false }
-    if (count === 4) return { rows: [[0, 1], [2, 3]], scroll: false }
-    if (count === 5) return { rows: [[0, 1, 2], [3, 4]], scroll: false }
-    if (count === 6) return { rows: [[0, 1, 2], [3, 4, 5]], scroll: false }
-    return { rows: chunkRows(count, 3), scroll: true }
-  }
+  // A fixed table is safest before every card has a measured shape. Dynamic
+  // columns can otherwise turn pending cards into one collapsed strip.
+  if (!canUseDynamicLayout({ count, aspects: input.aspects, width, gap })) return fixedResultLayout(count)
 
-  // A pair is a comparison: keep both cards in the same row even when one is
-  // portrait, so the two versions stay directly comparable. The narrow
-  // all-landscape case still stacks via the stylesheet's container query.
-  if (count === 2) return { rows: [[0, 1]], scroll: false }
-
-  const allLandscape = aspects.every(aspect => aspect >= WIDE_ASPECT)
-  if (allLandscape && count <= 4) {
-    if (count === 2) return { rows: [[0, 1]], scroll: false }
-    if (count === 3) return { rows: [[0, 1], [2]], scroll: false }
-    return { rows: [[0, 1], [2, 3]], scroll: false }
-  }
-
-  const columns = chooseColumns(count, aspects, width, gap)
+  const aspects = Array.from({ length: count }, (_, index) => normalizeAspect(input.aspects?.[index]))
+  const columns = chooseColumns(count, aspects, width, height, gap)
   const rows = chunkRows(count, columns)
   return { rows, scroll: count > 6 || rows.length > 2 }
 }
 
+/**
+ * Dynamic rows need a measured shape for every card. Pending, failed and
+ * partially hydrated cards have no aspect yet, so they keep the fixed table
+ * instead of collapsing to a zero-height media box (the 2x2 loading grid).
+ * Four finished portraits should still use the measured column search: a
+ * strict 2x2 sheet leaves two huge empty gutters on a wide board.
+ */
+export function canUseDynamicLayout(input: ResultLayoutInput): boolean {
+  const count = Math.max(0, Math.trunc(input.count))
+  if (count <= 2) return false
+  if (Math.max(0, input.width ?? 0) <= 0) return false
+  const aspects = input.aspects ?? []
+  let allLandscape = true
+  for (let index = 0; index < count; index += 1) {
+    const aspect = aspects[index]
+    if (typeof aspect !== 'number' || !Number.isFinite(aspect) || aspect <= 0) return false
+    if (aspect < WIDE_ASPECT) allLandscape = false
+  }
+  return !allLandscape
+}
+
 /** The widest column count that keeps every picture readable. */
-function chooseColumns(count: number, aspects: readonly number[], width: number, gap: number): number {
+function chooseColumns(count: number, aspects: readonly number[], width: number, height: number, gap: number): number {
   const cap = Math.min(count, 4)
   for (let columns = cap; columns >= 2; columns -= 1) {
     // A trailing row with one lonely card reads as an accident; prefer a
@@ -93,9 +111,15 @@ function chooseColumns(count: number, aspects: readonly number[], width: number,
     if (count % columns === 1 && columns > 2) continue
     const columnWidth = (width - gap * (columns - 1)) / columns
     if (columnWidth < MIN_COLUMN_WIDTH) continue
+    const rowCount = Math.ceil(count / columns)
+    const availableRowHeight = height > 0 ? (height - gap * (rowCount - 1)) / rowCount : MAX_MEDIA_HEIGHT
+    const maxMediaHeight = Math.min(MAX_MEDIA_HEIGHT, Math.max(MIN_MEDIA_HEIGHT, availableRowHeight - CARD_META_HEIGHT))
     const readable = aspects.every(aspect => {
-      const height = columnWidth / aspect
-      return height >= MIN_MEDIA_HEIGHT && height <= MAX_MEDIA_HEIGHT
+      // A portrait card may be narrower than its column when its full-height
+      // frame would be too tall for the board; what matters is that the
+      // resulting picture stays above the readable floor.
+      const fittedWidth = Math.min(columnWidth, maxMediaHeight * aspect)
+      return fittedWidth >= MIN_COLUMN_WIDTH && fittedWidth / aspect >= MIN_MEDIA_HEIGHT
     })
     if (readable) return columns
   }

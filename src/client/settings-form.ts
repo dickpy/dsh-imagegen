@@ -70,7 +70,7 @@ export interface CardActions {
   /** Stage a clear, so saving lets the field re-inherit the composition layer. */
   resetField: (field: string) => void
   /** Write every staged edit, then re-seed from what the Host accepted. */
-  save: () => void
+  save: () => Promise<boolean>
   /** Drop every staged edit. */
   discard: () => void
 }
@@ -261,7 +261,7 @@ export class CardForm<T> {
       resetField: (field) => {
         this.stage(field, { text: this.specOf(field).format(this.baseValue(field)), clear: true })
       },
-      save: () => { void this.save() },
+      save: () => this.save(),
       discard: () => {
         if (this.staged.size === 0 && !this.failed) return
         this.staged.clear()
@@ -275,10 +275,10 @@ export class CardForm<T> {
    * Write every staged edit, then re-seed from what the Host accepted.
    * @returns settlement after every write and the read-back.
    */
-  async save(): Promise<void> {
+  async save(): Promise<boolean> {
     const plan = this.plan()
     const writes = plan.flatMap(item => item.run === undefined ? [] : [item.run])
-    if (plan.length === 0 || this.saving || writes.length !== plan.length) return
+    if (plan.length === 0 || this.saving || writes.length !== plan.length) return plan.length === 0
     this.saving = true
     this.failed = false
     this.publish()
@@ -290,6 +290,7 @@ export class CardForm<T> {
     this.saving = false
     this.failed = !landed
     this.publish()
+    return landed
   }
 
   /**

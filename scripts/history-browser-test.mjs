@@ -246,10 +246,10 @@ try {
   assert.ok(hint.includes('SenseNova image') && !hint.includes('GPT fallback'))
   await dialog.getByLabel('图片添加「AI 生成」水印', { exact: true }).uncheck()
   await dialog.getByLabel('上游自动优化提示词', { exact: true }).uncheck()
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   const save = page.waitForResponse(response => response.url().endsWith('/settings/mutate'))
-  await page.getByRole('button', { name: '保存', exact: true }).click()
+  await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await save
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click()
   const written = settingsMutations.flatMap(batch => batch.ops ?? []).find(op => op.path[0] === 'channels')?.value
   assert.equal(written.find(channel => channel.id === 'sense').watermark, false)
   assert.equal(written.find(channel => channel.id === 'sense').promptExtend, false)

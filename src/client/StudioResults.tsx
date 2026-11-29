@@ -185,7 +185,7 @@ export function StudioResults(props: {
     </figure>
   }
 
-  return <section className={css.board} aria-label={tt('studio.results')} data-studio-mode={props.run.mode} data-studio-run={props.run.id} data-imagegen-private={props.privacyMode ? 'true' : undefined}>
+  return <section className={css.board} aria-label={tt('studio.results')} data-studio-mode={props.run.mode} data-studio-run={props.run.id} data-task-tray={props.tasks.length > 0 ? 'true' : undefined} data-imagegen-private={props.privacyMode ? 'true' : undefined}>
     <header className={css.toolbar}>
       <div className={css.heading}>
         <strong>{tt('studio.results')}</strong>

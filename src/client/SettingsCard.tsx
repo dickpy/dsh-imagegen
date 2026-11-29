@@ -396,6 +396,10 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
   // override applies here too — the host-locale props.t would only follow the
   // DSH interface language.
   const t = tt
+  const subscriptionErrorText = (error: string): string =>
+    /unsupported_country_region_territory|country, region, or territory not supported/i.test(error)
+      ? t('settings.subscriptionRegionBlocked')
+      : error
   useImageGenLanguageTick()
   const state = props.useImageGenSettingsCard(snapshot => snapshot)
   const [open, setOpen] = useState(true)
@@ -476,7 +480,7 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
     for (const provider of SUBSCRIPTION_PROVIDERS) {
       const row = body.statuses[provider]
       if (row?.state === 'logged-in') next[provider] = { state: 'logged-in', ...(typeof row.email === 'string' ? { email: row.email } : {}) }
-      else if (row?.state === 'logged-out') next[provider] = { state: 'logged-out', ...(typeof row.error === 'string' ? { error: row.error } : {}) }
+      else if (row?.state === 'logged-out') next[provider] = { state: 'logged-out', ...(typeof row.error === 'string' ? { error: subscriptionErrorText(row.error) } : {}) }
     }
     const errors = Object.fromEntries(Object.entries(next).flatMap(([provider, status]) => status.error === undefined ? [] : [[provider, status.error]]))
     if (Object.keys(errors).length > 0) setSubscriptionMessage(current => ({ ...current, ...errors }))
@@ -546,7 +550,7 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
     } catch (error) {
       popup?.close()
       delete subscriptionPopups.current[provider]
-      setSubscriptionMessage(current => ({ ...current, [provider]: error instanceof Error ? error.message : String(error) }))
+      setSubscriptionMessage(current => ({ ...current, [provider]: subscriptionErrorText(error instanceof Error ? error.message : String(error)) }))
     } finally {
       setSubscriptionBusy(current => { const next = { ...current }; delete next[provider]; return next })
     }
@@ -572,7 +576,7 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
       setSubscriptionPending(current => current.filter(item => item !== provider))
       setSubscriptionMessage(current => ({ ...current, [provider]: t('settings.subscriptionLoginOk') }))
     } catch (error) {
-      setSubscriptionMessage(current => ({ ...current, [provider]: error instanceof Error ? error.message : String(error) }))
+      setSubscriptionMessage(current => ({ ...current, [provider]: subscriptionErrorText(error instanceof Error ? error.message : String(error)) }))
     } finally {
       setSubscriptionBusy(current => { const next = { ...current }; delete next[provider]; return next })
     }
@@ -597,7 +601,7 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
       setSubscriptionStatus(current => ({ ...current, [provider]: { state: 'logged-out' } }))
       setSubscriptionPending(current => current.filter(item => item !== provider))
     } catch (error) {
-      setSubscriptionMessage(current => ({ ...current, [provider]: error instanceof Error ? error.message : String(error) }))
+      setSubscriptionMessage(current => ({ ...current, [provider]: subscriptionErrorText(error instanceof Error ? error.message : String(error)) }))
     } finally {
       setSubscriptionBusy(current => { const next = { ...current }; delete next[provider]; return next })
     }
@@ -1524,6 +1528,14 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
       otherChannels={channels.filter(channel => channel.id !== editing.id)}
       isDefault={editing.id === state.channels.defaultChannelId}
       writable={state.writable}
+      dirty={state.dirty}
+      saving={state.saving || state.channels.saving}
+      saveDisabled={blocked}
+      onSave={async () => {
+        const channelsOk = await props.channels.commit()
+        if (!channelsOk) return false
+        return await props.save()
+      }}
       onPatch={(patch) => { replaceChannel(channels, editing.id, patch, props.channels) }}
       onSetModels={(models) => { props.channels.setChannels(channels.map(channel => channel.id === editing.id ? { ...channel, models } : channel)) }}
       onSetKey={(value) => { props.channels.setChannelKey(editing.id, value) }}
@@ -1697,6 +1709,10 @@ function ChannelEditor(props: {
   otherChannels: ChannelDraft[]
   isDefault: boolean
   writable: boolean
+  dirty: boolean
+  saving: boolean
+  saveDisabled: boolean
+  onSave: () => Promise<boolean>
   onPatch: (patch: Partial<ChannelDraft>) => void
   onSetModels: (models: ModelMapping[]) => void
   onSetKey: (value: string | undefined) => void
@@ -1741,6 +1757,14 @@ function ChannelEditor(props: {
   const [manualAuthInput, setManualAuthInput] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [editingModelIndex, setEditingModelIndex] = useState<number | null>(null)
+  const [saveResult, setSaveResult] = useState<'saved' | 'failed' | null>(null)
+  useEffect(() => { if (props.dirty) setSaveResult(null) }, [props.dirty])
+
+  const saveFromDialog = async (): Promise<void> => {
+    setSaveResult(null)
+    const ok = await props.onSave()
+    setSaveResult(ok ? 'saved' : 'failed')
+  }
 
   const generatedCount = (alias: string): number => {
     if (props.usage === null) return 0
@@ -2093,6 +2117,10 @@ function ChannelEditor(props: {
             <button type="button" className={css.inlineDisclosure} disabled={!props.writable} onClick={props.onSetDefault}>{t('channels.setDefault')}</button>
           )}
           <span className={css.spacer} />
+          {saveResult !== null ? <span className={saveResult === 'failed' ? css.failed : css.detectOk} role="status">{t(saveResult === 'failed' ? 'settings.saveFailed' : 'settings.saved')}</span> : null}
+          <button type="button" className={css.save} data-channel-save="" disabled={props.saveDisabled || props.saving || !props.dirty} onClick={() => { void saveFromDialog() }}>
+            {t(props.saving ? 'settings.saving' : 'settings.save')}
+          </button>
           {removeOpen
             ? (
               <>

@@ -39,6 +39,8 @@ try {
   const dialog = page.getByRole('dialog')
   assert.match(await dialog.innerText(), /96\s*张/)
   assert.equal(await dialog.getByRole('listitem').count(), 7)
+  const heatmap = dialog.locator('[data-stats-heatmap]')
+  assert.equal(await heatmap.getByRole('gridcell').count(), 84, 'the heatmap covers 12 weeks')
   assert.equal(await dialog.getByRole('listitem', { name: '25 日：0 张' }).count(), 1)
   mkdirSync(artifactDir, { recursive: true })
   await dialog.screenshot({ path: fileURLToPath(new URL('generation-stats.png', artifactDir)) })

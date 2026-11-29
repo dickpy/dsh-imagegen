@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import { makeRoutes } from '../lib/index.js'
-import { historyStats } from '../src/client/history-stats.ts'
+import { historyHeatmap, historyStats } from '../src/client/history-stats.ts'
 import { SHARE_PROBE_IMAGE } from '../src/image-share.ts'
 
 test('stats count saved outputs in local calendar buckets across month boundaries', () => {
@@ -19,6 +19,19 @@ test('stats count saved outputs in local calendar buckets across month boundarie
   assert.deepEqual(month.days.map(day => day.count), [5, 0, 2])
   assert.deepEqual([month.total, month.activeDays, month.peak], [7, 2, 5])
   assert.deepEqual(historyStats([], 'week', today).days.map(day => day.count), Array(7).fill(0))
+})
+
+test('heatmap spans 12 Monday-to-Sunday weeks and buckets images by local day', () => {
+  const record = (month, day, count) => ({ createdAt: new Date(2026, month, day, 12).getTime(), images: Array(count).fill({ mime: 'image/png' }) })
+  const today = new Date(2026, 10, 29, 13)
+  const heatmap = historyHeatmap([record(10, 29, 3), record(10, 28, 2), record(8, 1, 1)], today)
+  assert.equal(heatmap.weeks.length, 12)
+  assert.equal(heatmap.weeks.flat().length, 84)
+  assert.equal(heatmap.weeks[11][6].date.getDate(), 29)
+  assert.equal(heatmap.weeks[11][6].count, 3)
+  assert.equal(heatmap.weeks[11][5].count, 2)
+  assert.equal(heatmap.total, 5, 'entries outside the 12-week window are ignored')
+  assert.equal(heatmap.peak, 3)
 })
 
 test('sharing only sends the selected raster, keeps the key off the wire response, and uses the configured expiry', async t => {
