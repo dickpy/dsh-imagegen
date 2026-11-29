@@ -4131,7 +4131,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     return { left: x1, top: y1, width: x2 - x1, height: y2 - y1 }
   })()
 
-  return <section ref={rootRef} className={css.root} data-canvas-workspace="">
+  return <section ref={rootRef} className={css.root} data-canvas-workspace="" data-template-gutter="">
     <TemplateLibraryButton expanded={libraryOpen} onClick={() => setLibraryOpen(true)} />
     <header className={css.topBar} data-canvas-no-zoom="">
       <Select className={css.projectSelect} value={document?.id ?? ''} onChange={value => { void selectProject(value) }} aria-label={tt('canvas.project')}>

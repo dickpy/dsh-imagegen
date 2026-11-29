@@ -86,8 +86,8 @@ function FavoriteStar(props: { active: boolean; title: string; onToggle: () => v
 /** Shared floating entry, positioned inside the active creation workspace. */
 export function TemplateLibraryButton(props: { onClick: () => void; expanded: boolean; placement?: 'floating' | 'toolbar' }): React.JSX.Element {
   if (props.placement === 'toolbar') return <StudioActionButton icon={<BookOpen />} data-template-library-trigger="" aria-label={tt('templates.open')} aria-haspopup="dialog" aria-expanded={props.expanded} onClick={props.onClick}>{tt('templates.shortLabel')}</StudioActionButton>
-  return <button type="button" className={css.floatingEntry} data-template-library-trigger="" aria-label={tt('templates.open')} aria-haspopup="dialog" aria-expanded={props.expanded} onPointerDown={event => event.stopPropagation()} onClick={props.onClick}>
-    <BookOpen size={18} aria-hidden="true" /><span>{tt('templates.shortLabel')}</span>
+  return <button type="button" className={css.floatingEntry} data-template-library-trigger="" data-label={tt('templates.shortLabel')} aria-label={tt('templates.open')} aria-haspopup="dialog" aria-expanded={props.expanded} onPointerDown={event => event.stopPropagation()} onClick={props.onClick}>
+    <BookOpen size={18} aria-hidden="true" />
   </button>
 }
 

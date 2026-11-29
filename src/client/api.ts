@@ -471,9 +471,9 @@ export class ImageGenApi {
     return (await readEnvelope<{ ok: true; favorites: TemplateFavorite[] }>(response)).favorites
   }
 
-  /** Reveal the host data directory (saved images) in the OS file manager. */
-  async openDataFolder(): Promise<{ ok: boolean; path?: string; message?: string }> {
-    const response = await fetch(DATA_FOLDER_API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({}) })
+  /** Reveal one of the host data folders in the OS file manager. */
+  async openDataFolder(folder: 'history' | 'gallery' | 'root' = 'root'): Promise<{ ok: boolean; path?: string; message?: string }> {
+    const response = await fetch(DATA_FOLDER_API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ folder }) })
     return await readEnvelope<{ ok: true; path: string }>(response)
   }
 

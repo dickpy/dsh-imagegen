@@ -8,7 +8,7 @@
  * a platform module) so the studio matches the dsh shell look by construction.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { GenerationLoading } from './GenerationLoading'
 import { GenerationDurationBadge } from './GenerationDurationBadge.tsx'
 import { pickImageMetadata } from '../image-metadata.ts'
@@ -18,7 +18,7 @@ import { readHistorySelection, writeHistorySelection } from './history-selection
 import { newStudioRun, orderedStudioChoices, readStudioRuns, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, writeStudioRuns, type StudioRun, type StudioRuns, type StudioSlot } from './studio-state.ts'
 import { MaskEditor } from './MaskEditor.tsx'
 import { createPortal } from 'react-dom'
-import { ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, Maximize2, SlidersHorizontal, Sparkles, Paintbrush, X } from 'lucide-react'
+import { ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, ImagePlus, Maximize2, MessageSquare, MoreHorizontal, SlidersHorizontal, Sparkles, Paintbrush, SquarePlus, X } from 'lucide-react'
 import { StudioActionButton } from './StudioActionButton.tsx'
 import { Button, Pill } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
@@ -373,6 +373,119 @@ function formatTime(timestamp: number): string {
   const d = new Date(timestamp)
   const pad = (n: number): string => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/**
+ * One "…" button per history row. The row used to show three separate icon
+ * buttons (chat / gallery / canvas); they now share a hover-or-click dropdown
+ * so the prompt and metadata keep the row's width. Delete stays outside this
+ * menu because it is destructive and must keep its own confirm step.
+ */
+function HistoryActionsMenu(props: {
+  conversationBusy: boolean
+  galleryAdding: boolean
+  onAddConversation: () => void
+  onAddGallery: () => void
+  onAddCanvas: () => void
+}): React.JSX.Element {
+  const [open, setOpen] = useState(false)
+  const [position, setPosition] = useState({ left: 0, top: 0 })
+  const rootRef = useRef<HTMLSpanElement>(null)
+  const buttonRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLSpanElement>(null)
+  const closeTimer = useRef<number | null>(null)
+
+  const cancelClose = (): void => {
+    if (closeTimer.current !== null) window.clearTimeout(closeTimer.current)
+    closeTimer.current = null
+  }
+  const openMenu = (): void => {
+    cancelClose()
+    const rect = buttonRef.current?.getBoundingClientRect()
+    if (rect === undefined) return
+    setPosition({ left: Math.max(8, Math.min(rect.right - 140, window.innerWidth - 148)), top: rect.bottom + 4 })
+    setOpen(true)
+  }
+  const scheduleClose = (): void => {
+    cancelClose()
+    closeTimer.current = window.setTimeout(() => { setOpen(false); closeTimer.current = null }, 140)
+  }
+
+  useEffect(() => () => { cancelClose() }, [])
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: PointerEvent): void => {
+      const target = event.target as Node
+      if (!rootRef.current?.contains(target) && !menuRef.current?.contains(target)) setOpen(false)
+    }
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => document.removeEventListener('pointerdown', onPointerDown, true)
+  }, [open])
+  // The menu is portaled to <body> so the scrolling history list can never clip
+  // it; measure after paint and keep it inside the viewport, flipping above the
+  // trigger when there is no room below.
+  useLayoutEffect(() => {
+    if (!open) return
+    const menu = menuRef.current
+    const button = buttonRef.current
+    if (menu === null || button === null) return
+    const menuRect = menu.getBoundingClientRect()
+    const buttonRect = button.getBoundingClientRect()
+    const margin = 8
+    const left = Math.max(margin, Math.min(buttonRect.right - menuRect.width, window.innerWidth - menuRect.width - margin))
+    let top = buttonRect.bottom + 4
+    if (top + menuRect.height > window.innerHeight - margin) top = Math.max(margin, buttonRect.top - menuRect.height - 4)
+    setPosition(current => current.left === left && current.top === top ? current : { left, top })
+  }, [open])
+
+  const run = (action: () => void): void => { setOpen(false); action() }
+  return (
+    <span
+      ref={rootRef}
+      className={css.historyMenu}
+      data-open={open ? '' : undefined}
+      onMouseEnter={openMenu}
+      onMouseLeave={scheduleClose}
+      onKeyDown={event => { if (event.key === 'Escape') setOpen(false) }}
+    >
+      <button
+        ref={buttonRef}
+        type="button"
+        className={css.historyIconAction}
+        data-history-actions-toggle=""
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={tt('history.moreActions')}
+        title={tt('history.moreActions')}
+        onClick={openMenu}
+        onFocus={openMenu}
+      >
+        <MoreHorizontal size={15} aria-hidden="true" />
+      </button>
+      {open ? createPortal(
+        <span
+          ref={menuRef}
+          className={css.historyMenuPanel}
+          style={{ left: position.left, top: position.top }}
+          role="menu"
+          aria-label={tt('history.moreActions')}
+          onMouseEnter={cancelClose}
+          onMouseLeave={scheduleClose}
+        >
+          <button type="button" role="menuitem" className={css.historyMenuItem} data-history-add-conversation="" disabled={props.conversationBusy} onClick={() => run(props.onAddConversation)}>
+            <MessageSquare size={14} aria-hidden="true" /><span>{tt('conversation.add')}</span>
+          </button>
+          <button type="button" role="menuitem" className={css.historyMenuItem} data-history-add-gallery="" disabled={props.galleryAdding} onClick={() => run(props.onAddGallery)}>
+            <ImagePlus size={14} aria-hidden="true" /><span>{tt('gallery.add')}</span>
+          </button>
+          <button type="button" role="menuitem" className={css.historyMenuItem} data-history-add-canvas="" onClick={() => run(props.onAddCanvas)}>
+            <SquarePlus size={14} aria-hidden="true" /><span>{tt('canvas.addToCanvas')}</span>
+          </button>
+        </span>,
+        document.body,
+      ) : null}
+    </span>
+  )
 }
 
 function defaultEcommerceDraft(): ProductSetDraft {
@@ -839,8 +952,12 @@ export function ImageGenPanel(props: {
   const [historyPage, setHistoryPage] = useState(1)
   const historyListRef = useRef<HTMLDivElement>(null)
   const goToHistoryPage = (page: number): void => {
+    // Only a real page change resets the scroll position. Selecting a row on
+    // the current page used to jump the list to the top (and then the reveal
+    // effect pulled it back to the active row), which looked like the list
+    // drifting on its own while the reader was at the bottom.
+    if (historyPage !== page && historyListRef.current !== null) historyListRef.current.scrollTop = 0
     setHistoryPage(page)
-    if (historyListRef.current !== null) historyListRef.current.scrollTop = 0
   }
   const [preview, setPreview] = useState<{ images: GeneratedImage[]; index: number } | null>(null)
   const [previewScale, setPreviewScale] = useState(1)
@@ -1083,7 +1200,7 @@ export function ImageGenPanel(props: {
     }
     const timer = window.setTimeout(reveal, 0)
     return () => window.clearTimeout(timer)
-  }, [viewingHistoryId, visibleHistoryPage, visibleHistoryGroups])
+  }, [viewingHistoryId, visibleHistoryPage])
 
   const syncHistory = (entries: HistoryEntry[]): void => {
     setHistory(entries)
@@ -1962,6 +2079,7 @@ export function ImageGenPanel(props: {
 
   /** Remove every persisted row belonging to one comparison group. */
   const deleteHistoryGroup = async (group: HistoryGroup): Promise<void> => {
+    if (!window.confirm(tt('history.deleteConfirm'))) return
     const ids = new Set(group.entries.map(entry => entry.id))
     setHistory(previous => previous.filter(entry => !ids.has(entry.id)))
     if (Object.values(historyIds).some(id => id !== null && ids.has(id))) {
@@ -2014,23 +2132,6 @@ export function ImageGenPanel(props: {
     setError(null)
     setConversationMessage(null)
     setGalleryMessage(null)
-  }
-
-  /** Remove all history entries. */
-  const clearHistory = async (): Promise<void> => {
-    if (!window.confirm(tt('history.clearConfirm'))) return
-    historyViewRequestRef.current += 1
-    pendingHistoryRestores.current.clear()
-    setHistoryLoadingMode(null)
-    setModeImages(previous => ({ text: historyIds.text === null ? previous.text : [], edit: historyIds.edit === null ? previous.edit : [] }))
-    setHistory([])
-    setHistoryIds({ text: null, edit: null })
-    try {
-      setHistory(await api.historyClear())
-    } catch (caught) {
-      setError(errorMessage(caught))
-      try { setHistory(await api.historyList()) } catch { /* keep the optimistic view */ }
-    }
   }
 
   /** Add one generated image to the gallery (host deduplicates by content).
@@ -2506,10 +2607,6 @@ export function ImageGenPanel(props: {
       <header className={css.historyHeader}>
         <span className={css.historyTitle}>{tt(sidebarMode === 'studio' ? 'sidebar.title' : 'history.title')}</span>
         <div className={css.historyHeaderActions}>
-          <button type="button" className={css.historyNew} data-history-stats="" aria-label={tt('stats.title')}
-            title={tt('stats.title')} disabled={!historyReady} onClick={() => { setStatsOpen(true) }}>
-            <ChartColumn size={16} aria-hidden="true" />
-          </button>
           <button
             type="button"
             className={css.historyNew}
@@ -2524,17 +2621,16 @@ export function ImageGenPanel(props: {
             type="button"
             className={css.historyNew}
             data-history-open-folder=""
-            aria-label={tt('gallery.openFolder')}
-            title={tt('gallery.openFolderHint')}
-            onClick={() => { void api.openDataFolder() }}
+            aria-label={tt('history.openFolder')}
+            title={tt('history.openFolderHint')}
+            onClick={() => { void api.openDataFolder('history') }}
           >
             <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M1.5 4.2A1.2 1.2 0 0 1 2.7 3h2.9l1.6 1.9h6.1A1.2 1.2 0 0 1 14.5 6.1v6.2a1.2 1.2 0 0 1-1.2 1.2H2.7a1.2 1.2 0 0 1-1.2-1.2z" /></svg>
           </button>
-          {history.length > 0 ? (
-            <button type="button" className={css.historyClear} data-history-clear="" onClick={() => { void clearHistory() }}>
-              {tt('history.clear')}
-            </button>
-          ) : null}
+          <button type="button" className={css.historyNew} data-history-stats="" aria-label={tt('stats.title')}
+            title={tt('stats.title')} disabled={!historyReady} onClick={() => { setStatsOpen(true) }}>
+            <ChartColumn size={16} aria-hidden="true" />
+          </button>
         </div>
       </header>
 
@@ -2603,47 +2699,19 @@ export function ImageGenPanel(props: {
                 </div>}
                 <span className={css.historyActions}>
                   {entry.images.length > 0 ? (
-                    <button
-                      type="button"
-                      className={css.historyIconAction}
-                      disabled={conversationBusy}
-                      title={`${tt('conversation.add')}：${tt('conversation.addHint')}`}
-                      aria-label={tt('conversation.add')}
-                      data-history-add-conversation=""
-                      onClick={() => { void addHistoryEntryToConversation(entry) }}
-                    >
-                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M4 2.5h8A1.5 1.5 0 0 1 13.5 4v5a1.5 1.5 0 0 1-1.5 1.5H8.5L5.5 13v-2.5H4A1.5 1.5 0 0 1 2.5 9V4A1.5 1.5 0 0 1 4 2.5z" /></svg>
-                    </button>
-                  ) : null}
-                  {entry.images.length > 0 ? (
-                    <button
-                      type="button"
-                      className={css.historyIconAction}
-                      disabled={galleryAdding}
-                      title={tt('gallery.add')}
-                      aria-label={tt('gallery.add')}
-                      data-history-add-gallery=""
-                      onClick={() => { void addHistoryEntryToGallery(entry) }}
-                    >
-                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5" /><circle cx="5.9" cy="6.1" r="1" /><path d="M13.5 10.2l-3.1-3.1L4.6 13" /></svg>
-                    </button>
-                  ) : null}
-                  {entry.images.length > 0 ? (
-                    <button
-                      type="button"
-                      className={css.historyIconAction}
-                      title={tt('canvas.addToCanvas')}
-                      aria-label={tt('canvas.addToCanvas')}
-                      data-history-add-canvas=""
-                      onClick={() => { addEntryToCanvas('history', entry.id, 0) }}
-                    >
-                      <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="11" height="11" rx="1.5" /><path d="M5 8h6M8 5v6" /></svg>
-                    </button>
+                    <HistoryActionsMenu
+                      conversationBusy={conversationBusy}
+                      galleryAdding={galleryAdding}
+                      onAddConversation={() => { void addHistoryEntryToConversation(entry) }}
+                      onAddGallery={() => { void addHistoryEntryToGallery(entry) }}
+                      onAddCanvas={() => { addEntryToCanvas('history', entry.id, 0) }}
+                    />
                   ) : null}
                   <button
                     type="button"
                     className={css.historyIconAction}
                     data-danger
+                    data-history-delete=""
                     title={tt('history.delete')}
                     aria-label={tt('history.delete')}
                     onClick={() => { void deleteHistoryGroup(group) }}
@@ -3363,7 +3431,11 @@ export function ImageGenPanel(props: {
           ) : null}
 
           {/* ------------------------------------------------------- canvas */}
-          <section className={css.canvas} data-gallery={isGallery ? 'true' : undefined}>
+          <section
+            className={css.canvas}
+            data-gallery={isGallery ? 'true' : undefined}
+            data-template-gutter={workspace === 'ecommerce' || (isGeneration && !liveBoardCurrent) ? '' : undefined}
+          >
           {isGallery ? (
             <div className={css.galleryWorkspace}>
               <header className={css.galleryToolbar}>
@@ -3401,7 +3473,7 @@ export function ImageGenPanel(props: {
                     <option value="newest">{tt('gallery.newest')}</option>
                     <option value="oldest">{tt('gallery.oldest')}</option>
                   </Select>
-                  <button type="button" className={css.galleryClear} data-gallery-open-folder="" title={tt('gallery.openFolderHint')} onClick={() => { void api.openDataFolder() }}>{tt('gallery.openFolder')}</button>
+                  <button type="button" className={css.galleryClear} data-gallery-open-folder="" title={tt('gallery.openFolderHint')} onClick={() => { void api.openDataFolder('gallery') }}>{tt('gallery.openFolder')}</button>
                   {gallery.length > 0 ? <button type="button" className={css.galleryClear} data-gallery-clear="" onClick={() => { void clearGalleryAll() }}>{tt('gallery.clear')}</button> : null}
                 </div>
               </header>

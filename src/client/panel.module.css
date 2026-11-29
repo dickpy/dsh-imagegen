@@ -828,6 +828,12 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   overflow: hidden;
 }
 
+/* The floating template icon owns this narrow right rail; result cards and
+   previews never extend underneath it. */
+.canvas[data-template-gutter] {
+  padding-right: 56px;
+}
+
 .taskTray {
   position: absolute;
   z-index: 6;
@@ -1231,9 +1237,13 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 .galleryBulkButton:disabled { opacity: .45; cursor: default; }
 
 .historyTitle {
+  min-width: 0;
+  overflow: hidden;
   font-size: 13px;
   font-weight: 600;
   color: var(--dsw-alias-label-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 .historyNew {
@@ -1253,22 +1263,6 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 .historyNew:hover {
   color: var(--dsw-alias-brand-primary);
   border-color: var(--dsw-alias-brand-primary);
-}
-
-.historyClear {
-  padding: 2px 8px;
-  font: inherit;
-  font-size: 11.5px;
-  color: var(--dsw-alias-label-tertiary);
-  background: transparent;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 999px;
-  cursor: pointer;
-}
-
-.historyClear:hover {
-  color: var(--dsw-alias-label-error);
-  border-color: var(--dsw-alias-label-error);
 }
 
 .historyList {
@@ -1489,6 +1483,72 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 .historyIconAction[data-danger]:hover {
   color: var(--dsw-alias-state-error);
   background: color-mix(in srgb, var(--dsw-alias-state-error) 10%, transparent);
+}
+
+/* One overflow trigger replaces the per-row chat/gallery/canvas icon row.
+   Hover opens it for pointer users; click/focus keeps it open for touch and
+   keyboard users. */
+.historyMenu {
+  position: relative;
+  display: inline-flex;
+}
+
+.historyMenuPanel {
+  position: fixed;
+  z-index: 2000;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 140px;
+  padding: 4px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 12px 30px rgb(15 20 40 / 18%), 0 2px 6px rgb(15 20 40 / 8%);
+  animation: historyMenuIn 120ms ease-out;
+}
+
+.historyMenuItem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.25;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.historyMenuItem:hover:not(:disabled),
+.historyMenuItem:focus-visible {
+  background: var(--dsw-alias-interactive-bg-hover);
+  outline: none;
+}
+
+.historyMenuItem:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.historyMenuItem svg {
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+@keyframes historyMenuIn {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .historyMenuPanel { animation: none; }
 }
 
 /* --- cards (system-aligned rounded group chrome) ------------------------------ */

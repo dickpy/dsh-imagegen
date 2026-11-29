@@ -2172,9 +2172,12 @@ await check('C6c2 bundled community template snapshots expose stable ids and ima
 
 
 await check('C6d data-folder route resolves the host directory (no spawn in tests)', async () => {
-  const { body } = await post('/api/dsh-imagegen/data-folder/open', { open: false })
+  const { body } = await post('/api/dsh-imagegen/data-folder/open', { open: false, folder: 'history' })
   assert.equal(body.ok, true)
-  assert.ok(String(body.path).includes('.dsh'), 'resolved path points at the DSH data dir')
+  assert.ok(String(body.path).endsWith(join('dsh-imagegen', 'images')), 'history reveal opens the images folder')
+  const gallery = await post('/api/dsh-imagegen/data-folder/open', { open: false, folder: 'gallery' })
+  assert.equal(gallery.body.ok, true)
+  assert.ok(String(gallery.body.path).endsWith(join('dsh-imagegen', 'gallery')), 'gallery reveal keeps its own folder')
 })
 
 await check('C6e storage test route signs and uploads a probe object', async () => {
@@ -5184,11 +5187,24 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     assert.ok(jsdomDocument.querySelector('[data-dsh-imagegen-chat-resizer]') !== null, 'chat resizer was mounted')
     assert.ok(jsdomDocument.querySelector('[data-dsh-imagegen-history-host] [data-dsh-imagegen-history]') !== null, 'history moved into the sidebar region')
     assert.equal(view.querySelector('[data-dsh-imagegen-history]'), null, 'studio no longer owns the history column')
-    assert.ok(jsdomDocument.querySelector('[data-history-new]') !== null, 'new creation button rendered beside history clear')
-    assert.ok(jsdomDocument.querySelector('[data-history-clear]') !== null, 'history clear button rendered')
-    jsdomDocument.querySelector('[data-history-clear]')?.dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+    assert.ok(jsdomDocument.querySelector('[data-history-new]') !== null, 'new creation button rendered')
+    assert.ok(jsdomDocument.querySelector('[data-history-open-folder]') !== null, 'history folder button rendered')
+    assert.ok(jsdomDocument.querySelector('[data-history-stats]') !== null, 'history stats button rendered')
+    assert.equal(jsdomDocument.querySelector('[data-history-clear]'), null, 'history clear button removed')
+    const historyHeaderActions = [...jsdomDocument.querySelectorAll('[data-history-new], [data-history-open-folder], [data-history-stats]')]
+    assert.deepEqual(historyHeaderActions.map(button => button.getAttribute('data-history-new') !== null ? 'new' : button.getAttribute('data-history-open-folder') !== null ? 'folder' : 'stats'), ['new', 'folder', 'stats'], 'header order is new / folder / stats')
+    const historyActionsToggle = jsdomDocument.querySelector('[data-history-actions-toggle]')
+    assert.ok(historyActionsToggle !== null, 'history row exposes one overflow actions button')
+    historyActionsToggle.dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
     await new Promise(resolve => setTimeout(resolve, 20))
-    assert.equal(confirmationCalls, 1, 'history clear asks for confirmation')
+    assert.ok(jsdomDocument.querySelector('[data-history-add-conversation]') !== null, 'overflow menu includes add-to-conversation')
+    assert.ok(jsdomDocument.querySelector('[data-history-add-gallery]') !== null, 'overflow menu includes add-to-gallery')
+    assert.ok(jsdomDocument.querySelector('[data-history-add-canvas]') !== null, 'overflow menu includes add-to-canvas')
+    const historyDelete = jsdomDocument.querySelector('[data-history-delete]')
+    assert.ok(historyDelete !== null, 'history delete button rendered')
+    historyDelete.dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    assert.equal(confirmationCalls, 1, 'history delete asks for confirmation')
     // The panel header rendered.
     assert.ok(jsdomDocument.querySelector('[data-dsh-imagegen-view] h2') !== null, 'panel header rendered')
     const connectionStatus = jsdomDocument.querySelector('[data-dsh-imagegen-view] [data-connected]')

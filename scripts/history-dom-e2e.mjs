@@ -156,8 +156,15 @@ try {
   await page.expectImage('text-b')
   assert.equal(pageNumber().value, '3')
   assert.equal(oldest().getAttribute('aria-current'), 'true', 'restoration opens the selected record’s page')
+  page.dom.window.confirm = () => false
+  page.click(page.document.querySelector('[data-history-list] button[aria-label="删除"]'))
+  await new Promise(resolve => setTimeout(resolve, 30))
+  assert.equal(rowCount(), 1, 'cancelling the delete confirmation keeps the group')
+  let deleteConfirms = 0
+  page.dom.window.confirm = () => { deleteConfirms += 1; return true }
   page.click(page.document.querySelector('[data-history-list] button[aria-label="删除"]'))
   await page.waitFor(() => pageNumber().value === '2' && rowCount() === 10, 'deleting the last group clamps the current page')
+  assert.equal(deleteConfirms, 1, 'deleting a history group asks for confirmation first')
   assert.equal(pageButton('下一页').disabled, true)
   assert.deepEqual(page.errors, [])
   console.log('PASS history pagination DOM E2E: grouped rows, navigation, page jump, restart and last-page deletion')

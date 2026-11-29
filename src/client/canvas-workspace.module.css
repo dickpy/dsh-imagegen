@@ -10,12 +10,18 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  box-sizing: border-box;
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 10px;
   background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family, inherit);
   user-select: none;
+}
+
+/* Keep the floating template icon outside the node workspace. */
+.root[data-template-gutter] {
+  padding-right: 54px;
 }
 
 .selectCursor { cursor: default; }
