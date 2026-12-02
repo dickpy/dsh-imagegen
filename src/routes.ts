@@ -28,7 +28,8 @@ import { ImageGenerationRuntime, type ChannelsView } from './generation-runtime.
 import { appendHistory, clearHistory, listHistory, readHistoryImage, removeHistory } from './history-store.ts'
 import type { CanvasPresence } from './canvas-presence.ts'
 import { imageDataRoot } from './image-storage-path.ts'
-import { appendGallery, clearGallery, listGallery, readGalleryImage, removeGallery, updateGalleryTags } from './gallery-store.ts'
+import { appendGallery, clearGallery, GalleryFolderError, listGallery, listGalleryContents, readGalleryImage, removeGallery, updateGalleryFolders, updateGalleryTags } from './gallery-store.ts'
+import type { GalleryContents, GalleryFolderAction, GalleryPlacement } from './protocol.ts'
 import { baseMime, canvasStore, CanvasConflictError, MAX_CANVAS_FILE_BYTES, mimeFromFileName, safeFileName, type CanvasFileInput, type CanvasImageInput, type CanvasStore } from './canvas-store.ts'
 import { buildFilePreview } from './file-preview.ts'
 import { listTemplates, readTemplateImage, refreshTemplates, sampleTemplates } from './templates-store.ts'
@@ -139,10 +140,12 @@ export interface ImageGenRoutesDeps {
   /** Overrideable gallery backend, primarily for host integration tests. */
   gallery?: {
     list: () => Promise<HistoryEntry[]>
-    append: (entry: HistoryEntryInput) => Promise<{ entries: HistoryEntry[]; added: boolean }>
+    listContents?: () => Promise<GalleryContents>
+    append: (entry: HistoryEntryInput, placement?: GalleryPlacement) => Promise<{ entries: HistoryEntry[]; added: boolean }>
     remove: (id: string) => Promise<HistoryEntry[]>
     clear: () => Promise<HistoryEntry[]>
     updateTags?: (id: string, tags: string[]) => Promise<HistoryEntry[]>
+    updateFolders?: (request: GalleryFolderAction) => Promise<GalleryContents>
     readImage: (file: string) => Promise<{ data: Buffer; mime: string } | undefined>
   }
   /** Overrideable canvas backend, primarily for host integration tests. */
@@ -405,6 +408,44 @@ function parseCanvasMeta(value: unknown): GenerateRequest['canvas'] {
   }
 }
 
+function isFolderId(value: unknown): value is string {
+  return typeof value === 'string' && value !== ''
+}
+
+function parseGalleryPlacement(value: unknown): GalleryPlacement | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const { folderId, tags } = value as Record<string, unknown>
+  if (folderId !== null && !isFolderId(folderId)) return undefined
+  if (!Array.isArray(tags) || !tags.every(tag => typeof tag === 'string')) return undefined
+  return { folderId, tags }
+}
+
+function parseGalleryFolderAction(body?: Record<string, unknown>): GalleryFolderAction | undefined {
+  if (body === undefined) return undefined
+  const { action, folderId, name, entryIds } = body
+  switch (action) {
+    case 'create':
+      if (typeof name === 'string') return { action, name }
+      break
+    case 'rename':
+      if (isFolderId(folderId) && typeof name === 'string') return { action, folderId, name }
+      break
+    case 'remove':
+      if (isFolderId(folderId)) return { action, folderId }
+      break
+    case 'move':
+      if ((folderId === null || isFolderId(folderId)) && Array.isArray(entryIds) && entryIds.length > 0 && entryIds.every(isFolderId)) {
+        return { action, folderId, entryIds }
+      }
+      break
+  }
+  return undefined
+}
+
+function galleryFolderFailure(error: unknown): { ok: false; code: string; message: string } {
+  return { ok: false, code: error instanceof GalleryFolderError ? error.code : 'gallery-failed', message: messageOf(error) }
+}
+
 /** Validate a submitted history entry (images carry base64). */
 function parseHistoryEntryInput(body: Record<string, unknown>): HistoryEntryInput | undefined {
   const raw = body.entry
@@ -558,10 +599,12 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
   }
   const gallery: NonNullable<ImageGenRoutesDeps['gallery']> = deps.gallery ?? {
     list: listGallery,
+    listContents: listGalleryContents,
     append: appendGallery,
     remove: removeGallery,
     clear: clearGallery,
     updateTags: updateGalleryTags,
+    updateFolders: updateGalleryFolders,
     readImage: readGalleryImage,
   }
   const canvas = deps.canvas ?? canvasStore
@@ -1229,7 +1272,10 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       handler: async (req, res) => {
         if (!guard(req, res, 'POST')) return
         try {
-          writeJson(res, 200, { ok: true, entries: await gallery.list() })
+          const contents = gallery.listContents !== undefined
+            ? await gallery.listContents()
+            : { entries: await gallery.list(), folders: [] }
+          writeJson(res, 200, { ok: true, ...contents })
         } catch (error) {
           writeJson(res, 200, { ok: false, code: 'gallery-failed', message: messageOf(error) })
         }
@@ -1251,13 +1297,18 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           writeJson(res, 200, { ok: false, code: 'bad-request', message: 'malformed gallery entry' })
           return
         }
+        const placement = parseGalleryPlacement(body.placement)
+        if (body.placement !== undefined && placement === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'malformed gallery placement' })
+          return
+        }
         try {
           // The host owns gallery ids: a fresh id per append keeps retries and
           // duplicate submissions from ever reusing a stale filename prefix.
-          const result = await gallery.append({ ...entry, id: randomUUID() })
+          const result = await gallery.append({ ...entry, id: randomUUID() }, placement)
           writeJson(res, 200, { ok: true, entries: result.entries, added: result.added })
         } catch (error) {
-          writeJson(res, 200, { ok: false, code: 'gallery-failed', message: messageOf(error) })
+          writeJson(res, 200, galleryFolderFailure(error))
         }
       },
     },
@@ -1294,6 +1345,24 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           return
         }
         try { writeJson(res, 200, { ok: true, entries: await gallery.updateTags(id, tags) }) } catch (error) { writeJson(res, 200, { ok: false, code: 'gallery-failed', message: messageOf(error) }) }
+      },
+    },
+    // -------------------------------------------------- gallery folders
+    {
+      kind: 'exact',
+      path: GALLERY_API.folders,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        const action = parseGalleryFolderAction(await readJsonBody(req))
+        if (action === undefined || gallery.updateFolders === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'malformed gallery folder action' })
+          return
+        }
+        try {
+          writeJson(res, 200, { ok: true, ...await gallery.updateFolders(action) })
+        } catch (error) {
+          writeJson(res, 200, galleryFolderFailure(error))
+        }
       },
     },
     // ---------------------------------------------------- gallery clear

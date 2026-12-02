@@ -50,6 +50,7 @@ export function StudioResults(props: {
   onCopy: (image: GeneratedImage) => void
   onShare?: (image: GeneratedImage) => void
   onGallery: (image: GeneratedImage, request?: GenerateRequest) => void
+  onGalleryFolder?: (image: GeneratedImage, request?: GenerateRequest) => void
   onConversation: (image: GeneratedImage) => void
   onEdit?: (image: GeneratedImage, request?: GenerateRequest) => void
   onReverse: (image: GeneratedImage) => void
@@ -220,6 +221,7 @@ function menuGroups(props: {
   onCopy: (image: GeneratedImage) => void
   onShare?: (image: GeneratedImage) => void
   onGallery: (image: GeneratedImage, request?: GenerateRequest) => void
+  onGalleryFolder?: (image: GeneratedImage, request?: GenerateRequest) => void
   onConversation: (image: GeneratedImage) => void
   onEdit?: (image: GeneratedImage, request?: GenerateRequest) => void
   onReverse: (image: GeneratedImage) => void
@@ -234,6 +236,7 @@ function menuGroups(props: {
       { id: 'copy', label: tt('image.copy'), onSelect: () => props.onCopy(image) },
       ...props.onShare === undefined ? [] : [{ id: 'share', label: tt('share.image'), onSelect: () => props.onShare?.(image) }],
       { id: 'gallery', label: tt('gallery.add'), onSelect: () => props.onGallery(image, request) },
+      ...props.onGalleryFolder === undefined ? [] : [{ id: 'gallery-folder', label: tt('gallery.folderSave'), onSelect: () => props.onGalleryFolder?.(image, request) }],
       { id: 'conversation', label: tt('conversation.add'), onSelect: () => props.onConversation(image) },
       { id: 'reverse', label: tt('prompt.reverse.action'), onSelect: () => props.onReverse(image) },
     ],

@@ -55,7 +55,7 @@ export function addPaginatedHistory(entries) {
     parentId: oldest.id, parentImageIndex: 0, threadId: oldest.id, createdAt: oldest.createdAt + 1 })
 }
 
-export async function startHistoryFixture() {
+export async function startHistoryFixture({ routes = [] } = {}) {
   let settings = { enabled: true, defaultChannelId: 'sense', defaultModel: 'SenseNova image', channels: [
     { id: 'sense', preset: '', name: 'SenseNova relay', apiUrl: 'https://relay.example/v1', apiUrlFull: false, protocol: 'images', models: [{ alias: 'SenseNova image', id: 'sensenova-u1.5-lite' }, { alias: 'GPT fallback', id: 'gpt-image-2' }] },
     { id: 'plain', preset: '', name: 'OpenAI channel', apiUrl: 'https://api.openai.com/v1', apiUrlFull: false, protocol: 'images', models: [{ alias: 'GPT Image', id: 'gpt-image-2' }] },
@@ -65,6 +65,8 @@ export async function startHistoryFixture() {
   const requests = []
   const settingsView = () => ({ ns: 'dsh-imagegen', value: settings, base: settings, user: settings, revision, secrets: settings.channels.map(channel => ({ path: ['channelSecrets', channel.id], set: true })) })
   const server = createServer(async (req, res) => {
+    const route = routes.find(item => item.kind === 'exact' ? req.url === item.path : req.url.startsWith(`${item.path}/`))
+    if (route) return route.handler(req, res)
     if (req.url === '/preview.js') { res.setHeader('content-type', 'text/javascript'); return res.end(readFileSync(new URL('../.studio-preview/preview.js', import.meta.url))) }
     if (req.url.startsWith('/history/image/')) {
       const id = req.url.split('/').at(-1).replace('.png', '')
