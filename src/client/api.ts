@@ -5,6 +5,7 @@
 
 import { CANVAS_API, CANVAS_SKILL_API, CONVERSATION_IMAGE_API, DATA_FOLDER_API, DIAGNOSTICS_API, GALLERY_API, GENERATE_API, HISTORY_API, PROMPT_ENHANCE_API, REVERSE_PROMPT_API, STORAGE_API, TASK_API, TEMPLATE_FAVORITES_API, TEMPLATES_API, UPDATE_API, type PptRunRequest, type PptRuntimeStatus, type ReversePromptRequest, type CanvasAssetRef, type CanvasDocument, type CanvasFilePreview, type CanvasLayerPlan, type CanvasPresencePayload, type CanvasSkillCatalog, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type CanvasSkillRunRequest, type CanvasSkillTask, type CanvasSummary, type DiagnosticEntry, type GenerateRequest, type GenerateResult, type GenerationTask, type GenerationTaskSummary, type HistoryEntry, type HistoryEntryInput, type TemplateCase, type TemplateFavorite, type TemplateListResult, type TemplateRefreshResult, type TemplateSample, type UpdateInfo } from '../protocol.ts'
 import { SHARE_API } from '../protocol.ts'
+import type { GalleryContents, GalleryFolderAction, GalleryPlacement } from '../protocol.ts'
 import { activeImageGenLanguage } from './helpers.ts'
 
 /** Error carrying the route's JSON error message. */
@@ -213,21 +214,34 @@ export class ImageGenApi {
 
   /** List the host-persisted gallery (newest first). */
   async galleryList(): Promise<HistoryEntry[]> {
-    const response = await fetch(GALLERY_API.list, { method: 'POST' })
-    const body = await readEnvelope<{ ok: true; entries: HistoryEntry[] }>(response)
-    return body.entries
+    return (await this.galleryContents()).entries
   }
 
-  /** Append one image to the gallery. The host assigns the id and skips the
-   *  append when a content-identical image is already in the gallery. */
-  async galleryAppend(entry: HistoryEntryInput): Promise<{ entries: HistoryEntry[]; added: boolean }> {
+  async galleryContents(): Promise<GalleryContents> {
+    const response = await fetch(GALLERY_API.list, { method: 'POST' })
+    const { entries, folders = [] } = await readEnvelope<GalleryContents & { ok: true }>(response)
+    return { entries, folders }
+  }
+
+  /** Save one image or use an existing content-identical asset. */
+  async galleryAppend(entry: HistoryEntryInput, placement?: GalleryPlacement): Promise<{ entries: HistoryEntry[]; added: boolean }> {
     const response = await fetch(GALLERY_API.append, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ entry }),
+      body: JSON.stringify({ entry, placement }),
     })
     const body = await readEnvelope<{ ok: true; entries: HistoryEntry[]; added: boolean }>(response)
     return { entries: body.entries, added: body.added }
+  }
+
+  async galleryUpdateFolders(action: GalleryFolderAction): Promise<GalleryContents> {
+    const response = await fetch(GALLERY_API.folders, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(action),
+    })
+    const { entries, folders } = await readEnvelope<GalleryContents & { ok: true }>(response)
+    return { entries, folders }
   }
 
   /** Remove one gallery entry by id. */

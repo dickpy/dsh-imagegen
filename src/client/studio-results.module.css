@@ -310,7 +310,7 @@
   transition: opacity 0.16s ease, background 0.16s ease;
 }
 
-.card:hover .moreButton,
+[data-result-card]:hover .moreButton,
 .moreButton:focus-visible {
   opacity: 1;
 }

@@ -183,8 +183,33 @@ export const GALLERY_API = {
   remove: '/api/dsh-imagegen/gallery/remove',
   clear: '/api/dsh-imagegen/gallery/clear',
   tags: '/api/dsh-imagegen/gallery/tags',
+  folders: '/api/dsh-imagegen/gallery/folders',
   image: '/api/dsh-imagegen/gallery/image',
 } as const
+
+export const GALLERY_FOLDER_NAME_LIMIT = 80
+
+export interface GalleryFolder {
+  id: string
+  name: string
+}
+
+export interface GalleryContents {
+  entries: HistoryEntry[]
+  folders: GalleryFolder[]
+}
+
+export interface GalleryPlacement {
+  /** Null files the image under Unfiled. */
+  folderId: string | null
+  tags: string[]
+}
+
+export type GalleryFolderAction =
+  | { action: 'create'; name: string }
+  | { action: 'rename'; folderId: string; name: string }
+  | { action: 'remove'; folderId: string }
+  | { action: 'move'; folderId: string | null; entryIds: string[] }
 
 /** Host-persisted infinite canvas projects and their content-addressed assets. */
 export const CANVAS_API = {
@@ -1316,6 +1341,8 @@ export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   refName?: string
   /** User-managed gallery labels (unused by history entries). */
   tags?: string[]
+  /** Gallery folder membership. Older and unfiled assets have no folder id. */
+  folderId?: string
   /** Channel id snapshot (usage counters key by it for new entries). */
   channelId?: string
   /** Channel display name snapshot (survives channel deletion). */

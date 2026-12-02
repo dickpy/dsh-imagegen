@@ -18,7 +18,7 @@ import { readHistorySelection, writeHistorySelection } from './history-selection
 import { newStudioRun, orderedStudioChoices, readStudioRuns, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, writeStudioRuns, type StudioRun, type StudioRuns, type StudioSlot } from './studio-state.ts'
 import { MaskEditor } from './MaskEditor.tsx'
 import { createPortal } from 'react-dom'
-import { ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, ImagePlus, Maximize2, MessageSquare, MoreHorizontal, SlidersHorizontal, Sparkles, Paintbrush, SquarePlus, X } from 'lucide-react'
+import { ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, Folder, FolderPlus, ImagePlus, Maximize2, MessageSquare, MoreHorizontal, Pencil, SlidersHorizontal, Sparkles, Paintbrush, SquarePlus, Trash2, X } from 'lucide-react'
 import { StudioActionButton } from './StudioActionButton.tsx'
 import { Button, Pill } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
@@ -37,12 +37,14 @@ import { copyGeneratedImage } from './image-clipboard.ts'
 import { mergeTemplatePrompt } from './template-library-state.ts'
 import { GooeyNav } from './GooeyNav.tsx'
 import { InspirationGallery } from './InspirationGallery.tsx'
+import { GalleryFolderDialog, splitGalleryTags, type GalleryFolderDialogState } from './GalleryFolderDialog.tsx'
 import { CanvasWorkspace } from './CanvasWorkspace.tsx'
 import { ReversePromptWorkspace } from './ReversePromptWorkspace.tsx'
 import { PromptEditorDialog } from './PromptEditorDialog.tsx'
 import { ModelPicker, resolveModelChoice, type ModelPickerValue } from './ModelPicker.tsx'
 import { useImageGenLanguageTick } from './use-language.ts'
 import type { DiagnosticEntry, EcommerceRefRole, GeneratedImage, GenerateMode, GenerateRequest, GenerationTask, GenerationTaskStatus, GenerationTaskSummary, HistoryEntry, HistoryImageRef, ProductSetDraft, ProductSetSlot, UpdateInfo } from '../protocol.ts'
+import type { GalleryContents, GalleryFolder, GalleryFolderAction, GalleryPlacement } from '../protocol.ts'
 import { AGENT_IMAGE_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, type SubscriptionProvider } from '../protocol.ts'
 import type { ImageGenConfig, ImageGenScope, ImageModelGroup } from './settings-scope.ts'
 import { imageModelOptions } from './settings-scope.ts'
@@ -854,21 +856,25 @@ export function ImageGenPanel(props: {
    * crowded every result card. The menu is the primary surface now, and the
    * cards stay quiet; Escape and arrow keys are handled by the menu itself.
    */
-  const openImageMenu = (event: ReactMouseEvent<HTMLElement>, image: GeneratedImage, request?: GenerateRequest | HistoryEntry, options?: { inPreview?: boolean }): void => {
+  const openImageMenu = (event: ReactMouseEvent<HTMLElement>, image: GeneratedImage, request?: GenerateRequest | HistoryEntry, options?: { inPreview?: boolean; fromButton?: boolean }): void => {
     event.preventDefault()
     event.stopPropagation()
     const primary: ImageMenuAction[] = []
     if (options?.inPreview !== true) primary.push({ id: 'preview', label: tt('result.viewLarge'), onSelect: () => { openPreview([image], 0) } })
     primary.push({ id: 'edit', label: tt('iteration.edit'), onSelect: () => { continueEditing(image, request) } })
+    const bounds = options?.fromButton ? event.currentTarget.getBoundingClientRect() : undefined
     setImageMenu({
-      x: event.clientX,
-      y: event.clientY,
+      x: bounds === undefined ? event.clientX : bounds.right - 6,
+      y: bounds === undefined ? event.clientY : bounds.bottom + 4,
       groups: [
         primary,
         [
           { id: 'copy', label: tt('image.copy'), onSelect: () => { void copyImage(image) } },
           ...(privacyMode ? [] : [{ id: 'share', label: tt('share.image'), onSelect: () => { setShareImage(image) } }]),
-          { id: 'gallery', label: tt('gallery.add'), onSelect: () => { void addToGallery(image, request) } },
+          ...(galleryViewingId === null ? [
+            { id: 'gallery', label: tt('gallery.add'), onSelect: () => { void addToGallery(image, request) } },
+            { id: 'gallery-folder', label: tt('gallery.folderSave'), onSelect: () => { setGalleryFolderDialog({ action: 'save', image, source: request }) } },
+          ] : [{ id: 'gallery-folder-move', label: tt('gallery.folderMove'), onSelect: () => { setGalleryFolderDialog({ action: 'move', entryIds: [galleryViewingId] }) } }]),
           { id: 'conversation', label: tt('conversation.add'), onSelect: () => { addImageToConversation(image, 0) } },
           { id: 'reverse', label: tt('prompt.reverse.action'), onSelect: () => { openReversePrompt(image) } },
         ],
@@ -932,8 +938,13 @@ export function ImageGenPanel(props: {
     return ++historyViewRequestRef.current
   }
   const [gallery, setGallery] = useState<HistoryEntry[]>([])
+  const [galleryFolders, setGalleryFolders] = useState<GalleryFolder[]>([])
+  const [galleryFolderFilter, setGalleryFolderFilter] = useState<string | null>(null)
+  const [galleryFolderDialog, setGalleryFolderDialog] = useState<GalleryFolderDialogState | null>(null)
   const [galleryAdding, setGalleryAdding] = useState(false)
   const [galleryMessage, setGalleryMessage] = useState<string | null>(null)
+  const galleryMessageTimer = useRef<number>()
+  useEffect(() => () => { if (galleryMessageTimer.current !== undefined) window.clearTimeout(galleryMessageTimer.current) }, [])
   const [galleryFilter, setGalleryFilter] = useState<GalleryFilter>('all')
   const galleryUploadRef = useRef<HTMLInputElement>(null)
   const [galleryRatio, setGalleryRatio] = useState('all')
@@ -1148,7 +1159,16 @@ export function ImageGenPanel(props: {
     })
   }, [size, quality, count, detail, model, modelChannelId, compareEnabled, compareModels])
 
-  const filteredGallery = gallery
+  const currentGalleryFolder = galleryFolders.find(folder => folder.id === galleryFolderFilter)
+  const galleryFolderCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const { folderId = '' } of gallery) counts.set(folderId, (counts.get(folderId) ?? 0) + 1)
+    return counts
+  }, [gallery])
+  const galleryInFolder = galleryFolderFilter === null
+    ? gallery
+    : gallery.filter(entry => (entry.folderId ?? '') === galleryFolderFilter)
+  const filteredGallery = galleryInFolder
     .filter(entry => {
       if (galleryFilter === 'all') return true
       if (galleryFilter === 'text' || galleryFilter === 'edit') return entry.mode === galleryFilter
@@ -1160,7 +1180,7 @@ export function ImageGenPanel(props: {
     .slice()
     .sort((a, b) => gallerySort === 'newest' ? b.createdAt - a.createdAt : a.createdAt - b.createdAt)
 
-  const galleryTagOptions = [...new Set(gallery.flatMap(entry => entry.tags ?? []))].sort((a, b) => a.localeCompare(b))
+  const galleryTagOptions = [...new Set(galleryInFolder.flatMap(entry => entry.tags ?? []))].sort((a, b) => a.localeCompare(b))
   const galleryModels = [...new Set([...imageModels, ...gallery.map(entry => entry.model)])]
 
   const historyGroups = useMemo(() => groupHistoryEntries(history), [history])
@@ -1237,8 +1257,8 @@ export function ImageGenPanel(props: {
     api.historyList()
       .then(syncHistory)
       .catch(caught => { setHistoryReadError(errorMessage(caught)) })
-    api.galleryList()
-      .then(entries => { setGallery(entries) })
+    api.galleryContents()
+      .then(contents => { setGallery(contents.entries); setGalleryFolders(contents.folders) })
       .catch(() => { /* gallery unavailable — leave the list empty */ })
   }, [api, active])
 
@@ -2139,8 +2159,11 @@ export function ImageGenPanel(props: {
    *  `entry` makes the action available from a history/gallery list item (its
    *  metadata + first image are saved); otherwise the current form state is
    *  used. */
-  const addToGallery = async (image: GeneratedImage, entry?: HistoryEntry | GenerateRequest): Promise<void> => {
-    if (galleryAdding || (workspace === 'normal' && tab === 'gallery')) return
+  const addToGallery = async (image: GeneratedImage, entry?: HistoryEntry | GenerateRequest, placement?: GalleryPlacement): Promise<void> => {
+    if (galleryAdding || (workspace === 'normal' && tab === 'gallery')) {
+      if (placement !== undefined) throw new Error(tt('gallery.folderBusy'))
+      return
+    }
     const source: Pick<GenerateRequest, 'mode' | 'model' | 'prompt' | 'size' | 'quality' | 'detail' | 'refName' | 'channelId' | 'channel'> = entry ?? viewingEntry ?? {
       mode: tab === 'edit' ? 'edit' as GenerateMode : 'text' as GenerateMode,
       model,
@@ -2166,11 +2189,11 @@ export function ImageGenPanel(props: {
         ...source.channelId === undefined ? {} : { channelId: source.channelId },
         ...source.channel === undefined ? {} : { channel: source.channel },
         ...source.refName === undefined ? {} : { refName: source.refName },
-      })
+      }, placement)
       setGallery(result.entries)
-      setGalleryMessage(result.added ? tt('gallery.added') : tt('gallery.already'))
-      window.setTimeout(() => { setGalleryMessage(null) }, 2200)
+      showGalleryMessage(tt(placement !== undefined ? 'gallery.folderSaved' : result.added ? 'gallery.added' : 'gallery.already'))
     } catch (caught) {
+      if (placement !== undefined) throw caught
       setError(errorMessage(caught))
     } finally {
       setGalleryAdding(false)
@@ -2208,8 +2231,7 @@ export function ImageGenPanel(props: {
       }
       if (entries !== undefined) {
         setGallery(entries)
-        setGalleryMessage(tt('gallery.uploaded'))
-        window.setTimeout(() => { setGalleryMessage(null) }, 2200)
+        showGalleryMessage(tt('gallery.uploaded'))
       }
     } catch (caught) {
       setError(errorMessage(caught))
@@ -2282,6 +2304,8 @@ export function ImageGenPanel(props: {
 
   /** Remove one gallery entry. */
   const deleteGalleryEntry = async (id: string): Promise<void> => {
+    if (galleryAdding) return
+    setGalleryAdding(true)
     setGallery(gallery.filter(entry => entry.id !== id))
     if (galleryViewingId === id) setGalleryViewingId(null)
     try {
@@ -2291,12 +2315,13 @@ export function ImageGenPanel(props: {
       // letting the next gallery refresh silently resurrect it.
       setError(errorMessage(caught))
       try { setGallery(await api.galleryList()) } catch { /* keep the optimistic removal */ }
-    }
+    } finally { setGalleryAdding(false) }
   }
 
   /** Remove every gallery entry. */
   const clearGalleryAll = async (): Promise<void> => {
-    if (!window.confirm(tt('gallery.clearConfirm'))) return
+    if (galleryAdding || !window.confirm(tt('gallery.clearConfirm'))) return
+    setGalleryAdding(true)
     setGallery([])
     setGalleryViewingId(null)
     try {
@@ -2304,21 +2329,22 @@ export function ImageGenPanel(props: {
     } catch (caught) {
       setError(errorMessage(caught))
       try { setGallery(await api.galleryList()) } catch { /* keep the optimistic view */ }
-    }
+    } finally { setGalleryAdding(false) }
   }
 
   const applyGalleryTags = async (): Promise<void> => {
-    const tags = galleryTagInput.split(',').map(tag => tag.trim()).filter(Boolean)
-    if (tags.length === 0 || selectedGalleryIds.size === 0) return
+    const tags = splitGalleryTags(galleryTagInput)
+    if (galleryAdding || tags.length === 0 || selectedGalleryIds.size === 0) return
+    setGalleryAdding(true)
     try {
       let next = gallery
       for (const id of selectedGalleryIds) {
         const existing = next.find(entry => entry.id === id)?.tags ?? []
         next = await api.gallerySetTags(id, [...existing, ...tags])
+        setGallery(next)
       }
-      setGallery(next)
       setGalleryTagInput('')
-    } catch (caught) { setError(errorMessage(caught)) }
+    } catch (caught) { setError(errorMessage(caught)) } finally { setGalleryAdding(false) }
   }
 
   const startEditingGalleryTags = (entry: HistoryEntry): void => {
@@ -2327,12 +2353,14 @@ export function ImageGenPanel(props: {
   }
 
   const saveGalleryTags = async (id: string): Promise<void> => {
-    const tags = galleryTagEditInput.split(',').map(tag => tag.trim()).filter(Boolean)
+    if (galleryAdding) return
+    const tags = splitGalleryTags(galleryTagEditInput)
+    setGalleryAdding(true)
     try {
       setGallery(await api.gallerySetTags(id, tags))
       setEditingGalleryTagsId(null)
       setGalleryTagEditInput('')
-    } catch (caught) { setError(errorMessage(caught)) }
+    } catch (caught) { setError(errorMessage(caught)) } finally { setGalleryAdding(false) }
   }
 
   const toggleGallerySelection = (id: string): void => {
@@ -2347,6 +2375,42 @@ export function ImageGenPanel(props: {
   const clearGallerySelection = (): void => {
     setSelectedGalleryIds(new Set())
     setGallerySelecting(false)
+  }
+
+  const selectGalleryFolder = (id: string | null): void => {
+    setGalleryFolderFilter(id)
+    setGalleryTagFilter(null)
+    clearGallerySelection()
+  }
+
+  const showGalleryMessage = (message: string): void => {
+    setGalleryMessage(message)
+    if (galleryMessageTimer.current !== undefined) window.clearTimeout(galleryMessageTimer.current)
+    galleryMessageTimer.current = window.setTimeout(() => { setGalleryMessage(null) }, 2200)
+  }
+
+  const changeGalleryFolders = async (request: GalleryFolderAction, selectCreated = false): Promise<GalleryContents> => {
+    if (galleryAdding) throw new Error(tt('gallery.folderBusy'))
+    setGalleryAdding(true)
+    try {
+      const contents = await api.galleryUpdateFolders(request)
+      setGallery(contents.entries)
+      setGalleryFolders(contents.folders)
+      if (request.action === 'create' && selectCreated) {
+        selectGalleryFolder(contents.folders.find(folder => folder.name === request.name.trim())?.id ?? null)
+      } else if (request.action === 'remove' && request.folderId === galleryFolderFilter) {
+        selectGalleryFolder('')
+      } else if (request.action === 'move') {
+        clearGallerySelection()
+        showGalleryMessage(tt('gallery.folderMoved'))
+      }
+      if (galleryTagFilter !== null && !contents.entries.some(entry =>
+        (galleryFolderFilter === null || (entry.folderId ?? '') === galleryFolderFilter) && entry.tags?.includes(galleryTagFilter),
+      )) setGalleryTagFilter(null)
+      return contents
+    } finally {
+      setGalleryAdding(false)
+    }
   }
 
   const exportGalleryJson = (): void => {
@@ -2911,6 +2975,25 @@ export function ImageGenPanel(props: {
             <div className={css.configResizer} title={tt('config.resizeHint')} onPointerDown={onConfigResizeStart} />
           {isGallery ? (
             <div className={css.galleryFilters}>
+              <div className={css.galleryFolderHeading}>
+                <div className={css.galleryFilterHeading}>{tt('gallery.folders')}</div>
+                <button type="button" className={css.galleryFolderIcon} disabled={galleryAdding}
+                  aria-label={tt('gallery.folderCreate')} title={tt('gallery.folderCreate')}
+                  onClick={() => { setGalleryFolderDialog({ action: 'create' }) }}>
+                  <FolderPlus size={15} aria-hidden="true" />
+                </button>
+              </div>
+              <div role="group" aria-label={tt('gallery.folders')}>
+                {[{ id: null, name: tt('gallery.folderAll') }, { id: '', name: tt('gallery.folderUnfiled') }, ...galleryFolders].map(folder => (
+                  <button key={folder.id ?? 'all'} type="button" className={css.galleryFilter} data-gallery-folder={folder.id ?? 'all'}
+                    data-active={galleryFolderFilter === folder.id ? '' : undefined} aria-pressed={galleryFolderFilter === folder.id}
+                    title={folder.name} onClick={() => { selectGalleryFolder(folder.id) }}>
+                    <span className={css.galleryFolderLabel}><Folder size={14} aria-hidden="true" /><span>{folder.name}</span></span>
+                    <span className={css.galleryFilterCount} aria-hidden="true">{folder.id === null ? gallery.length : galleryFolderCounts.get(folder.id) ?? 0}</span>
+                  </button>
+                ))}
+              </div>
+              <div className={css.galleryFilterDivider} />
               <div className={css.galleryFilterHeading}>{tt('gallery.categories')}</div>
               {[
                 ['all', tt('gallery.all')],
@@ -2926,7 +3009,7 @@ export function ImageGenPanel(props: {
                   onClick={() => { setGalleryFilter(value) }}
                 >
                   <span>{label}</span>
-                  <span className={css.galleryFilterCount}>{gallery.filter(entry => value === 'all' || value === 'text' || value === 'edit' ? (value === 'all' ? true : entry.mode === value) : entry.model === value).length}</span>
+                  <span className={css.galleryFilterCount}>{galleryInFolder.filter(entry => value === 'all' || value === 'text' || value === 'edit' ? (value === 'all' ? true : entry.mode === value) : entry.model === value).length}</span>
                 </button>
               ))}
               <div className={css.galleryFilterDivider} />
@@ -3441,7 +3524,23 @@ export function ImageGenPanel(props: {
             <div className={css.galleryWorkspace}>
               <header className={css.galleryToolbar}>
                 <div>
-                  <h3 className={css.galleryHeading}>{tt('gallery.all')}</h3>
+                  <div className={css.galleryFolderTitle}>
+                    <h3 className={css.galleryHeading} title={currentGalleryFolder?.name}>
+                      {currentGalleryFolder?.name ?? tt(galleryFolderFilter === '' ? 'gallery.folderUnfiled' : 'gallery.all')}
+                    </h3>
+                    {currentGalleryFolder === undefined ? null : <>
+                      <button type="button" className={css.galleryFolderIcon} disabled={galleryAdding}
+                        aria-label={tt('gallery.folderRename')} title={tt('gallery.folderRename')}
+                        onClick={() => { setGalleryFolderDialog({ action: 'rename', folder: currentGalleryFolder }) }}>
+                        <Pencil size={14} aria-hidden="true" />
+                      </button>
+                      <button type="button" className={css.galleryFolderIcon} disabled={galleryAdding}
+                        aria-label={tt('gallery.folderRemove')} title={tt('gallery.folderRemove')}
+                        onClick={() => { setGalleryFolderDialog({ action: 'remove', folder: currentGalleryFolder }) }}>
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    </>}
+                  </div>
                   <span className={css.galleryCount}>{tt('gallery.count', { count: filteredGallery.length })}</span>
                 </div>
                 <div className={css.galleryToolbarActions}>
@@ -3482,14 +3581,18 @@ export function ImageGenPanel(props: {
                 <section className={css.gallerySelectionBar} aria-label={tt('gallery.selected', { count: selectedGalleryIds.size })}>
                   <strong>{tt('gallery.selected', { count: selectedGalleryIds.size })}</strong>
                   <input className={css.galleryTagInput} value={galleryTagInput} onChange={event => { setGalleryTagInput(event.target.value) }} placeholder={tt('gallery.tagsPlaceholder')} aria-label={tt('gallery.tagsPlaceholder')} />
-                  <button type="button" className={css.galleryBulkButton} disabled={galleryTagInput.trim() === ''} onClick={() => { void applyGalleryTags() }}>{tt('gallery.tagsApply')}</button>
+                  <button type="button" className={css.galleryBulkButton} disabled={galleryAdding || galleryTagInput.trim() === ''} onClick={() => { void applyGalleryTags() }}>{tt('gallery.tagsApply')}</button>
+                  <button type="button" className={css.galleryBulkButton} disabled={galleryAdding}
+                    onClick={() => { setGalleryFolderDialog({ action: 'move', entryIds: [...selectedGalleryIds] }) }}>
+                    {tt('gallery.folderMove')}
+                  </button>
                   <button type="button" className={css.galleryBulkButton} onClick={downloadGalleryImages}>{tt('gallery.downloadSelected')}</button>
                   <button type="button" className={css.galleryBulkButton} onClick={exportGalleryJson}>{tt('gallery.exportJson')}</button>
                   <button type="button" className={css.gallerySelectionClear} onClick={clearGallerySelection}>{tt('gallery.selectionClear')}</button>
                 </section>
               ) : null}
               {filteredGallery.length === 0 ? (
-                <div className={css.historyEmpty}>{tt('gallery.empty')}</div>
+                <div className={css.historyEmpty}>{tt(galleryFolderFilter === null ? 'gallery.empty' : 'gallery.folderEmpty')}</div>
               ) : (
                 <div className={css.galleryMasonry} data-view={galleryView}>
                   {filteredGallery.map(entry => {
@@ -3538,12 +3641,12 @@ export function ImageGenPanel(props: {
                               <button type="button" className={css.galleryTagEdit} onClick={() => { startEditingGalleryTags(entry) }} title={tt('gallery.editTags')}>{tt('gallery.tagsEditShort')}</button>
                             </span>
                           </span>
-                          <button type="button" className={css.galleryRemove} onClick={() => { void deleteGalleryEntry(entry.id) }} title={tt('gallery.delete')}>×</button>
+                          <button type="button" className={css.galleryRemove} disabled={galleryAdding} onClick={() => { void deleteGalleryEntry(entry.id) }} title={tt('gallery.delete')}>×</button>
                         </div>
                         {editingGalleryTagsId === entry.id ? (
                           <form className={css.galleryTagEditor} onSubmit={event => { event.preventDefault(); void saveGalleryTags(entry.id) }}>
                             <input value={galleryTagEditInput} onChange={event => { setGalleryTagEditInput(event.target.value) }} placeholder={tt('gallery.tagsPlaceholder')} aria-label={tt('gallery.tagsPlaceholder')} autoFocus />
-                            <button type="submit">{tt('gallery.tagsSave')}</button>
+                            <button type="submit" disabled={galleryAdding}>{tt('gallery.tagsSave')}</button>
                             <button type="button" onClick={() => { setEditingGalleryTagsId(null); setGalleryTagEditInput('') }}>{tt('gallery.tagsCancel')}</button>
                           </form>
                         ) : null}
@@ -3720,6 +3823,7 @@ export function ImageGenPanel(props: {
             onRetry={slot => { void retryStudioSlot(studioRun, slot) }} onAppend={choice => { void appendStudioModel(studioRun, choice) }}
             onPreview={(images, index) => openPreview(images, index)} onCopy={image => { void copyImage(image) }}
             onShare={privacyMode ? undefined : setShareImage}
+            onGalleryFolder={(image, source) => { setGalleryFolderDialog({ action: 'save', image, source }) }}
             onGallery={(image, request) => { void addToGallery(image, request) }} onConversation={image => { void addImageToConversation(image, 0) }}
             onEdit={(image, request) => continueEditing(image, request)} onReverse={image => openReversePrompt(image)}
             toolbarAction={<TemplateLibraryButton placement="toolbar" expanded={libraryOpen} onClick={() => { setLibraryOpen(true) }} />} /></div> : null}
@@ -3776,7 +3880,7 @@ export function ImageGenPanel(props: {
                     title={tt('preview.open')}
                     onClick={() => { openPreview(images, index) }}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') {
+                      if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                         event.preventDefault()
                         openPreview(images, index)
                       }
@@ -3790,6 +3894,11 @@ export function ImageGenPanel(props: {
                         onLoad={event => onImageLoad(event.currentTarget)}
                         onContextMenu={event => openImageMenu(event, image, viewingEntry ?? viewingGalleryEntry ?? undefined)}
                       />
+                      <button type="button" className={resultCss.moreButton} data-result-menu=""
+                        aria-label={tt('result.more')} title={tt('result.more')}
+                        onClick={event => openImageMenu(event, image, viewingEntry ?? viewingGalleryEntry ?? undefined, { fromButton: true })}>
+                        <MoreHorizontal size={15} aria-hidden="true" />
+                      </button>
                       <div className={resultCss.mediaCorner}>
                         <button
                           type="button"
@@ -3990,6 +4099,8 @@ export function ImageGenPanel(props: {
 
       {active && statsOpen ? <HistoryStatsDialog entries={history} api={api} configured={shareConfigured} onClose={() => { setStatsOpen(false) }} /> : null}
       {active && !privacyMode && shareImage !== null ? <ImageShareDialog source={shareImage} api={api} configured={shareConfigured} onClose={() => { setShareImage(null) }} /> : null}
+      {active && galleryFolderDialog !== null ? <GalleryFolderDialog state={galleryFolderDialog} folders={galleryFolders}
+        onFolders={changeGalleryFolders} onSave={addToGallery} onClose={() => { setGalleryFolderDialog(null) }} /> : null}
 
       {imageMenu !== null ? <ImageActionMenu x={imageMenu.x} y={imageMenu.y} groups={imageMenu.groups} label={tt('result.more')} onClose={() => { setImageMenu(null) }} /> : null}
 
