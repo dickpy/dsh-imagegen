@@ -104,3 +104,37 @@ test('an upstream error echoing custom fields keeps their values out of errors a
   assert.equal(listDiagnostics().length, 1)
   assert.ok(!JSON.stringify(listDiagnostics()).includes(value))
 })
+
+test('generic multipart edit sends ten ordered references and blocks an eleventh without upstream calls', async t => {
+  const calls = capture(t)
+  const edit = { ...request, upstream: 'gpt-image-2', mode: 'edit', image, images: Array(9).fill(image), mask: image }
+  await generateImage(relay, edit)
+  const { url, body } = calls.at(-1)
+  assert.equal(url, 'https://relay.example/v1/images/edits')
+  assert.deepEqual(body.getAll('image[]').map(file => file.name), Array.from({ length: 10 }, (_, i) => `reference-${i}.png`))
+  assert.equal(body.get('mask').name, 'mask.png')
+  await assert.rejects(generateImage(relay, { ...edit, images: Array(10).fill(image) }), { code: 'edit-too-many-references' })
+  await assert.rejects(generateImage(relay, { ...edit, upstream: 'grok-imagine-image', images: [image], mask: undefined }), { code: 'edit-too-many-references' })
+  assert.equal(calls.length, 1)
+})
+
+test('opt-in #117 edit calls generations with owned JSON image and configurable provider fields', async t => {
+  const calls = capture(t)
+  const upstream = { ...relay, editViaGenerations: true }
+  const edit = { ...request, upstream: 'relay/custom-image', mode: 'edit', image, size: '1:1' }
+  await generateImage(upstream, edit)
+  assert.deepEqual(calls.at(-1), { url: 'https://relay.example/v1/images/generations', body: {
+    model: edit.upstream, prompt: edit.prompt, image, image_size: '1024x1024', num_inference_steps: 20, guidance_scale: 7.5,
+  } })
+  await generateImage({ ...upstream, apiUrl: 'https://relay.example/custom/image', apiUrlFull: true,
+    extraBody: { image_size: 'square_hd', num_inference_steps: 30, guidance_scale: null } }, edit)
+  assert.deepEqual(calls.at(-1), { url: 'https://relay.example/custom/image', body: {
+    model: edit.upstream, prompt: edit.prompt, image, image_size: 'square_hd', num_inference_steps: 30,
+  } })
+  await assert.rejects(generateImage(upstream, { ...edit, mask: image }), { code: 'mask-unsupported' })
+  await assert.rejects(generateImage(upstream, { ...edit, images: [image] }), { code: 'edit-too-many-references' })
+  assert.equal(calls.length, 2, 'unsupported masks and image counts never reach the provider')
+  await generateImage(upstream, { ...edit, mode: 'text', image: undefined })
+  assert.equal(calls.at(-1).body.image, undefined)
+  assert.equal(calls.at(-1).body.num_inference_steps, undefined, 'JSON edits do not change normal generation defaults')
+})

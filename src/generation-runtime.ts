@@ -10,8 +10,9 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { generateImage, ImageGenError, type UpstreamConfig } from './engine.ts'
+import { generateImage, ImageGenError, validateEditReferences, type UpstreamConfig } from './engine.ts'
 import { detectImageMime } from './image-format.ts'
+import { SUBSCRIPTION_EDIT_REFERENCE_LIMIT } from './edit-reference-policy.ts'
 import { imageDimensions } from './image-dimensions.ts'
 import { vendorOf, type SubscriptionManager, type SubscriptionReferenceImage } from './subscription/manager.ts'
 import { appendHistory } from './history-store.ts'
@@ -61,7 +62,7 @@ export class ImageGenerationRuntime {
     const createdAt = Date.now()
     const generated = channel.auth === 'subscription' && channel.subscription !== undefined
       ? { images: await this.generateSubscription(channel.subscription, request, signal) }
-      : await generateImage({ apiUrl: channel.apiUrl, apiKey: channel.apiKey, apiUrlFull: channel.apiUrlFull, protocol: channel.protocol, preset: channel.preset, channelName: channel.name, extraBody: channel.extraBody, ...channel.watermark === false ? { watermark: false } : {}, ...channel.promptExtend === false ? { promptExtend: false } : {}, ...view.downloadTimeoutMs === undefined ? {} : { downloadTimeoutMs: view.downloadTimeoutMs } } satisfies UpstreamConfig, request, { signal })
+      : await generateImage({ apiUrl: channel.apiUrl, apiKey: channel.apiKey, apiUrlFull: channel.apiUrlFull, editViaGenerations: channel.editViaGenerations, protocol: channel.protocol, preset: channel.preset, channelName: channel.name, extraBody: channel.extraBody, ...channel.watermark === false ? { watermark: false } : {}, ...channel.promptExtend === false ? { promptExtend: false } : {}, ...view.downloadTimeoutMs === undefined ? {} : { downloadTimeoutMs: view.downloadTimeoutMs } } satisfies UpstreamConfig, request, { signal })
     const durationMs = Math.max(0, Math.round(performance.now() - started))
     const result: GenerateResult = {
       ...generated,
@@ -113,7 +114,8 @@ export class ImageGenerationRuntime {
     if (this.subscriptions === undefined) {
       throw new ImageGenError('当前部署未挂载 DSH Credentials，订阅账号不可用', 'subscription-unavailable')
     }
-    const references = subscriptionReferences(request)
+    if (request.mode === 'edit') validateEditReferences(request, SUBSCRIPTION_EDIT_REFERENCE_LIMIT)
+    const references = request.mode === 'edit' ? subscriptionReferences(request) : []
     const count = Math.max(1, Math.min(4, Math.trunc(request.n) || 1))
     const batches = await Promise.all(Array.from({ length: count }, async () => await this.subscriptions!.generate({
       vendor: vendorOf(provider),
@@ -134,10 +136,9 @@ export class ImageGenerationRuntime {
 
 /** Decode the request's data-URL references into subscription wire images. */
 function subscriptionReferences(request: GenerateRequest): SubscriptionReferenceImage[] {
-  return [request.image, ...(request.images ?? [])]
+  const references = [request.image, ...(request.images ?? [])]
     .filter((value): value is string => typeof value === 'string' && value !== '')
-    .slice(0, 5)
-    .map(value => {
+  return references.map(value => {
       const match = /^data:(image\/(?:png|jpeg|webp|gif));base64,(.*)$/su.exec(value)
       if (match === null || match[1] === undefined || match[2] === undefined) {
         throw new ImageGenError('订阅图生图收到无法解码的参考图片', 'subscription-invalid-reference')

@@ -8,7 +8,7 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '1.25.1'
+export const PLUGIN_VERSION = '1.25.2'
 
 /** Same-origin route family, with profile-controlled host-authenticated remote access. */
 export const SETTINGS_API = {
@@ -1082,7 +1082,7 @@ export interface ProductSetDraft {
 
 /** A client → host generate request (what the panel collects). */
 export interface GenerateRequest extends EcommerceTaskMeta, IterationMeta {
-  /** text-to-image (images/generations) or image-to-image (images/edits). */
+  /** Text-to-image or image-to-image; channel configuration controls the endpoint. */
   mode: GenerateMode
   /**
    * User-facing model name (an alias from the channel's model catalog). The
@@ -1118,7 +1118,7 @@ export interface GenerateRequest extends EcommerceTaskMeta, IterationMeta {
   mask?: string
   /** Additional reference images as data URLs (edit mode only). The first
    *  image stays in `image`; providers that accept several references get them
-   *  all, single-reference providers see `image` alone. */
+   *  all, and narrower adapters reject requests with too many references. */
   images?: string[]
   /** Original reference-image name, retained in the history entry. */
   refName?: string
@@ -1201,6 +1201,8 @@ export interface ChannelConfig {
   apiUrl: string
   /** Use apiUrl verbatim instead of appending /images/generations or /images/edits. */
   apiUrlFull: boolean
+  /** Send one image-to-image reference as JSON to /images/generations (#117). */
+  editViaGenerations?: boolean
   /**
    * Watermark preference for image models advertising supportsWatermarkToggle.
    * Absent means the provider default (on for Seedream and SenseNova).

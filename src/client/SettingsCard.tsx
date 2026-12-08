@@ -1961,6 +1961,13 @@ function ChannelEditor(props: {
           <span>{t('channels.apiUrlFull')}</span>
         </label>
         {channel.apiUrlFull ? <p className={css.fieldHint}>{t('channels.apiUrlFullHint')}</p> : null}
+        {imageProtocol ? <>
+          <label className={css.checkboxRow}>
+            <input type="checkbox" checked={channel.editViaGenerations === true} disabled={!props.writable} onChange={event => { props.onPatch({ editViaGenerations: event.target.checked }) }} />
+            <span>{t('channels.editViaGenerations')}</span>
+          </label>
+          <p className={css.fieldHint}>{t('channels.editViaGenerationsHint')}</p>
+        </> : null}
         {watermarkModels.length > 0 ? <>
           <label className={css.checkboxRow}>
             <input type="checkbox" checked={channel.watermark !== false} disabled={!props.writable} onChange={event => { props.onPatch({ watermark: event.target.checked }) }} />

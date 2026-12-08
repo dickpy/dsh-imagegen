@@ -80,6 +80,32 @@ try {
   assert.equal(page.document.querySelector('[data-studio-run]'), null)
   await page.expectImage('text-a')
   assert.equal(page.history('text-a').querySelector('time').dateTime, new Date(entries[0].createdAt).toISOString())
+  // Many providers never send revisedPrompt. Persisted original input must
+  // remain copyable; Chromium can expose clipboard.writeText but deny writes.
+  let fallbackCopy = ''
+  Object.defineProperty(page.window.navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: async () => { throw new Error('Clipboard permission denied') } },
+  })
+  page.document.execCommand = command => {
+    assert.equal(command, 'copy')
+    fallbackCopy = page.document.activeElement.value
+    return true
+  }
+  page.click(page.images()[0])
+  const copyButton = () => page.document.querySelector('[data-copy-preview-prompt]')
+  await page.waitFor(copyButton, 'history preview exposes Copy for a record without revisedPrompt')
+  page.click(page.history('text-b'))
+  await page.expectImage('text-b')
+  page.click(copyButton())
+  await page.waitFor(() => fallbackCopy === entries[0].prompt, 'rejected Clipboard API falls back to copying the exact original prompt')
+  await page.waitFor(() => copyButton().textContent === '已复制', 'copy success is reported only when it succeeds')
+  page.document.execCommand = () => false
+  page.click(copyButton())
+  await page.waitFor(() => page.document.querySelector('[role=dialog] [role=alert]'), 'two denied writes expose manual copy')
+  assert.equal(page.document.querySelector('[role=dialog] textarea').value, entries[0].prompt)
+  page.click(page.document.querySelector('[role=dialog] button[aria-label="关闭"]'))
+
 
   page.click(page.history('text-a'))
   await page.waitFor(() => page.document.querySelector('[data-history-loading]'), 'slow first selection is pending')

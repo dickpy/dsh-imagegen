@@ -6,10 +6,11 @@ import { clipboardImageFiles, editReferenceLimit, useEditReferences } from '../s
 import { tt } from '../src/client/helpers.ts'
 const base = { apiUrl: 'https://example.test/v1', apiUrlFull: false, models: [] }
 const policies = [
-  ['gpt-image-2', base, 5], ['grok-imagine-image', base, 1], ['nanobanana2', base, 1], ['dall-e-2', base, 1],
-  ['qwen-image-edit', base, 1], ['qwen-image-edit', {...base, apiUrl:'https://api-inference.modelscope.cn'}, 5],
-  ['image-01', base, 1], ['seedream-5.0', base, 5], ['custom-alias', {...base,models:[{alias:'custom-alias',id:'grok-imagine-image'}]}, 1],
-  ['grok-imagine-image', {...base,protocol:'chat-completions'}, 5], ['grok-imagine-image', {...base,auth:'subscription'}, 5],
+  ['gpt-image-2', base, 10], ['grok-imagine-image', base, 1], ['nanobanana2', base, 1], ['dall-e-2', base, 1],
+  ['qwen-image-edit', base, 1], ['qwen-image-edit', {...base, apiUrl:'https://api-inference.modelscope.cn'}, 10],
+  ['image-01', base, 1], ['seedream-5.0', base, 10], ['custom-alias', {...base,models:[{alias:'custom-alias',id:'grok-imagine-image'}]}, 1],
+  ['grok-imagine-image', {...base,protocol:'chat-completions'}, 10], ['grok-imagine-image', {...base,auth:'subscription'}, 5],
+  ['gpt-image-2', {...base, editViaGenerations:true}, 1],
 ] as const
 // Expose only fixture assertions, never image content, for browser tests.
 ;(window as unknown as { checkPolicies: () => boolean }).checkPolicies = () => policies.every(([model, channel, expected]) => editReferenceLimit(model, {...channel,models:[...channel.models]}) === expected)
@@ -44,17 +45,17 @@ document.addEventListener('drop', event => {
 window.addEventListener('dragend', resetDrop)
 function Fixture() {
   const [error, setError] = useState<string|null>(null)
-  const references = useEditReferences(setError)
   const [model, setModel] = useState('gpt-image-2')
+  const limit = editReferenceLimit(model, base)
+  const references = useEditReferences(setError, () => limit)
   const [prompt, setPrompt] = useState('保留图1的产品外观，参考图2的暖色光影，放入图3的桌面场景。')
   const [submitted, setSubmitted] = useState(false)
-  const limit = editReferenceLimit(model, base)
   const notice = references.images.length > limit ? tt('edit.modelLimit', { count:limit }) : null
   return <><header className="fixture-header"><strong>DSH Image Studio</strong><span>普通生图</span><span>无限画布</span><span>电商模式</span><span>素材库</span></header>
     <main className="fixture-workspace" onPaste={event=>{const files=clipboardImageFiles(event.clipboardData);if(files.length){event.preventDefault();event.stopPropagation();references.add(files)}}}>
       <aside className="fixture-config"><div className="fixture-modes"><span>文生图</span><strong>图生图</strong></div>
         <select aria-label="模型" value={model} onChange={event=>setModel(event.target.value)}><option value="gpt-image-2">GPT Image 2</option><option value="grok-imagine-image">Grok Imagine</option></select>
-        <div className="fixture-card"><ReferenceImages images={references.images} reading={references.reading} onAdd={references.add} onPasteImages={signal=>references.paste(navigator.clipboard,signal)} onRemove={references.remove} onClear={references.clear} notice={notice}/></div>
+        <div className="fixture-card"><ReferenceImages images={references.images} reading={references.reading} limit={limit} onAdd={references.add} onPasteImages={signal=>references.paste(navigator.clipboard,signal)} onRemove={references.remove} onClear={references.clear} notice={notice}/></div>
         <div className="fixture-card"><strong>提示词</strong><textarea aria-label="提示词" value={prompt} onChange={event=>setPrompt(event.target.value)}/><small>AI 润色</small></div>
         <div className="fixture-card"><span>画面比例</span><div className="fixture-ratios"><strong>1:1</strong><span>3:4</span><span>16:9</span></div><p>画质　自动</p></div>
         {error ? <p role="alert" className="fixture-error">{error}</p> : null}

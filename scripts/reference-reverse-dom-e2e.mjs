@@ -82,6 +82,29 @@ try {
   await page.waitFor(() => page.doc.querySelector('[data-workspace=reverse]'), 'standalone empty workspace')
   assert.equal(page.doc.querySelector('[data-reverse-run]').disabled, true)
   assert.ok(page.button('配置视觉模型'))
+  const surface = page.doc.querySelector('[data-reverse-workspace] button')
+  const hostEvents = []
+  for (const phase of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+    page.doc.addEventListener(phase, event => hostEvents.push(event.type))
+  }
+  const image = new page.window.File([referencePng], 'dropped.png', { type: 'image/png' })
+  const drag = (phase, types, files = []) => {
+    const event = new page.window.Event(phase, { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { types, files } })
+    surface.dispatchEvent(event)
+    return event
+  }
+  drag('dragenter', ['Files'])
+  assert.equal(drag('dragover', ['Files']).defaultPrevented, true)
+  drag('dragleave', ['Files'])
+  drag('dragenter', ['Files'])
+  drag('drop', ['Files'], [image])
+  assert.deepEqual(hostEvents, [], 'the host must not see dragenter/dragover without their matching terminal events')
+  await page.waitFor(() => page.doc.querySelector('[data-reverse-source]')?.textContent === 'dropped.png', 'file drop still loads the reverse source')
+  assert.equal(page.doc.querySelector('[data-reverse-run]').disabled, false)
+  const nonFile = drag('dragover', ['text/plain'])
+  assert.equal(nonFile.defaultPrevented, false, 'ordinary drag payloads retain host behavior')
+  assert.deepEqual(hostEvents, ['dragover'])
   assert.deepEqual(page.errors, [])
   console.log('PASS #81: manual execution, editable parameters/result, explicit apply, draft retention, errors/retry, and unconfigured empty state')
 } finally { dom?.window.close(); await new Promise(resolve => fixture.server.close(resolve)) }

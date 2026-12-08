@@ -63,6 +63,7 @@ import {
   antigravityRefresh,
   antigravityResolveProject,
 } from './vendors/antigravity.js'
+import { SUBSCRIPTION_EDIT_REFERENCE_LIMIT } from '../edit-reference-policy.ts'
 import { SUBSCRIPTION_PROVIDER_DISPLAY_NAMES, type SubscriptionProvider } from '../protocol.ts'
 
 /** Vendor ids used by the credential refs and the wire calls. */
@@ -96,9 +97,9 @@ export const SUBSCRIPTION_SIZES = ['1024x1024', '1024x1536', '1536x1024', 'auto'
 /**
  * Reference images per edit call. Every subscription channel accepts at
  * least this many (Codex edits up to 16, Grok up to 5, Antigravity up to 10),
- * so 5 keeps one shared guard in line with the Studio UI's upload cap.
+ * so keep the subscription-specific guard at 5.
  */
-export const SUBSCRIPTION_MAX_REFERENCE_IMAGES = 5
+export const SUBSCRIPTION_MAX_REFERENCE_IMAGES = SUBSCRIPTION_EDIT_REFERENCE_LIMIT
 
 /** Login status the settings card renders as a badge. */
 export type SubscriptionLoginStatus =

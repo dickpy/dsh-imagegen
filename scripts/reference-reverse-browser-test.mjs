@@ -16,7 +16,32 @@ try {
   const errors = []; page.on('pageerror', error => errors.push(error.message))
   await page.goto(`${fixture.base}/?reverse`)
   await page.getByRole('tab', { name: '反推提示词', exact: true }).click()
-  await page.locator('[data-reverse-upload]').setInputFiles({ name: 'reference.png', mimeType: 'image/png', buffer: referencePng })
+  const drag = await page.evaluateHandle(bytes => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File([new Uint8Array(bytes)], 'reference.png', { type: 'image/png' }))
+    window.reverseHostDragEvents = []
+    window.reverseHostDragDepth = 0
+    for (const phase of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+      document.addEventListener(phase, event => {
+        window.reverseHostDragEvents.push(event.type)
+        if (phase === 'dragenter') window.reverseHostDragDepth++
+        if (phase === 'dragleave') window.reverseHostDragDepth = Math.max(0, window.reverseHostDragDepth - 1)
+        if (phase === 'drop') window.reverseHostDragDepth = 0
+      })
+    }
+    return transfer
+  }, Array.from(referencePng))
+  const dropTarget = page.locator('[data-reverse-workspace] button').first()
+  const hostTarget = page.locator('body')
+  await hostTarget.dispatchEvent('dragenter', { dataTransfer: drag })
+  assert.equal(await page.evaluate(() => window.reverseHostDragDepth), 1, 'starting over the host arms its overlay')
+  // A target transition enters the new target before leaving the old one.
+  await dropTarget.dispatchEvent('dragenter', { dataTransfer: drag })
+  await hostTarget.dispatchEvent('dragleave', { dataTransfer: drag })
+  for (const phase of ['dragover', 'drop']) await dropTarget.dispatchEvent(phase, { dataTransfer: drag })
+  assert.equal(await page.evaluate(() => window.reverseHostDragDepth), 0, 'entering the reverse workspace clears the host overlay')
+  assert.deepEqual(await page.evaluate(() => window.reverseHostDragEvents), ['dragenter', 'dragleave'], 'no reverse-file events reach the host')
+  await drag.dispose()
   await page.locator('[data-reverse-source]').waitFor()
   assert.equal(fixture.reversals.length, 0)
   await page.locator('[data-reverse-detail]').selectOption('detailed')

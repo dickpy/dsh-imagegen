@@ -11,6 +11,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { GenerationLoading } from './GenerationLoading'
 import { GenerationDurationBadge } from './GenerationDurationBadge.tsx'
+import { channelModelSupportsEdit } from '../edit-reference-policy.ts'
 import { pickImageMetadata } from '../image-metadata.ts'
 import { StudioResults, ImageResultMeta } from './StudioResults.tsx'
 import { ImageActionMenu, type ImageMenuAction, type ImageMenuGroup } from './ImageActionMenu.tsx'
@@ -34,6 +35,7 @@ import { TemplateLibrary, TemplateLibraryButton } from './TemplateLibrary.tsx'
 import { ReferenceImages } from './ReferenceImages.tsx'
 import { clipboardImageFiles, EDIT_REFERENCE_LIMIT, editReferenceLimit, useEditReferences, type EditReference } from './reference-images.ts'
 import { copyGeneratedImage } from './image-clipboard.ts'
+import { copyPromptText } from './prompt-clipboard.ts'
 import { mergeTemplatePrompt } from './template-library-state.ts'
 import { GooeyNav } from './GooeyNav.tsx'
 import { InspirationGallery } from './InspirationGallery.tsx'
@@ -860,7 +862,7 @@ export function ImageGenPanel(props: {
     event.preventDefault()
     event.stopPropagation()
     const primary: ImageMenuAction[] = []
-    if (options?.inPreview !== true) primary.push({ id: 'preview', label: tt('result.viewLarge'), onSelect: () => { openPreview([image], 0) } })
+    if (options?.inPreview !== true) primary.push({ id: 'preview', label: tt('result.viewLarge'), onSelect: () => { openPreview([image], 0, request?.prompt) } })
     primary.push({ id: 'edit', label: tt('iteration.edit'), onSelect: () => { continueEditing(image, request) } })
     const bounds = options?.fromButton ? event.currentTarget.getBoundingClientRect() : undefined
     setImageMenu({
@@ -913,7 +915,8 @@ export function ImageGenPanel(props: {
       window.setTimeout(() => { setConversationMessage(null) }, 2200)
     },
   })
-  const editReferences = useEditReferences(setError)
+  const editReferenceLimitRef = useRef(EDIT_REFERENCE_LIMIT)
+  const editReferences = useEditReferences(setError, () => editReferenceLimitRef.current)
   const editSource = editReferences.images[0]?.dataUrl
   const [reverseReferenceId, setReverseReferenceId] = useState('')
   const reverseReference = editReferences.images.find(image => image.id === reverseReferenceId) ?? editReferences.images[0]
@@ -970,9 +973,19 @@ export function ImageGenPanel(props: {
     if (historyPage !== page && historyListRef.current !== null) historyListRef.current.scrollTop = 0
     setHistoryPage(page)
   }
-  const [preview, setPreview] = useState<{ images: GeneratedImage[]; index: number } | null>(null)
+  const [preview, setPreview] = useState<{ images: GeneratedImage[]; index: number; originalPrompts: string[] } | null>(null)
   const [previewScale, setPreviewScale] = useState(1)
-  const [promptCopied, setPromptCopied] = useState(false)
+  const [promptCopyStatus, setPromptCopyStatus] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const promptCopyEpoch = useRef(0)
+  const resetPromptCopy = (): void => {
+    promptCopyEpoch.current++
+    setPromptCopyStatus('idle')
+  }
+  useEffect(() => {
+    if (promptCopyStatus !== 'copied') return
+    const timeout = window.setTimeout(() => { setPromptCopyStatus('idle') }, 1800)
+    return () => { window.clearTimeout(timeout) }
+  }, [promptCopyStatus])
   const [update, setUpdate] = useState<UpdateInfo | null>(null)
   const [updating, setUpdating] = useState(false)
   const [updateMessage, setUpdateMessage] = useState<string | null>(null)
@@ -1041,11 +1054,14 @@ export function ImageGenPanel(props: {
   const historyWheelAt = useRef(0)
   const currentSessionId = useCurrentSessionId(sessions)
   const sidebarHistoryHost = useSidebarHistoryHost()
-  const modeGroups: ImageModelGroup[] = tab === 'edit'
-    ? modelGroups
-        .map(group => ({ ...group, models: group.models.filter(candidate => describeModel(candidate).supportsEdit) }))
-        .filter(group => group.models.length > 0)
-    : modelGroups
+  const editModelGroups: ImageModelGroup[] = modelGroups.map(group => {
+    const channel = config?.channels?.find(candidate => candidate.id === group.id)
+    return {
+      ...group,
+      models: group.models.filter(alias => channelModelSupportsEdit(channel?.models.find(candidate => candidate.alias === alias)?.id ?? alias, channel)),
+    }
+  }).filter(group => group.models.length > 0)
+  const modeGroups = tab === 'edit' ? editModelGroups : modelGroups
   const modeModels = [...new Set(modeGroups.flatMap(group => group.models))]
   const previewStage = useRef<HTMLDivElement>(null)
   /** Live drag state for the lightbox: pointer id plus the scroll origin. */
@@ -1873,16 +1889,21 @@ export function ImageGenPanel(props: {
     URL.revokeObjectURL(url)
   }
 
-  const openPreview = (previewImages: GeneratedImage[], index: number): void => {
-    setPreview({ images: previewImages, index })
+  const openPreview = (previewImages: GeneratedImage[], index: number, originalPrompt = ''): void => {
+    // Freeze the original source of each image; the sidebar selection can
+    // change underneath an open preview, and comparison groups may hold
+    // images from multiple saved records.
+    const originalPrompts = previewImages.map(image => image.historyId === undefined
+      ? originalPrompt : history.find(entry => entry.id === image.historyId)?.prompt ?? originalPrompt)
+    setPreview({ images: previewImages, index, originalPrompts })
     setPreviewScale(1)
-    setPromptCopied(false)
+    resetPromptCopy()
   }
 
   const closePreview = (): void => {
     setPreview(null)
     setPreviewScale(1)
-    setPromptCopied(false)
+    resetPromptCopy()
     previewPan.current = null
     setPreviewPanning(false)
   }
@@ -1890,11 +1911,11 @@ export function ImageGenPanel(props: {
   /** Step the preview by ±1, wrapping around. */
   const stepPreview = (delta: number): void => {
     setPreviewScale(1)
-    setPromptCopied(false)
+    resetPromptCopy()
     setPreview(current => {
       if (current === null) return null
       const total = current.images.length
-      return { images: current.images, index: (current.index + delta + total) % total }
+      return { ...current, index: (current.index + delta + total) % total }
     })
   }
 
@@ -1977,11 +1998,7 @@ export function ImageGenPanel(props: {
     const targetTab: PanelTab = entry.mode === 'edit' ? 'edit' : 'text'
     // Resolve against the matrix the target tab will actually offer, otherwise
     // an edit-mode record could restore a text-only model for one render.
-    const targetGroups = targetTab === 'edit'
-      ? modelGroups
-          .map(group => ({ ...group, models: group.models.filter(candidate => describeModel(candidate).supportsEdit) }))
-          .filter(group => group.models.length > 0)
-      : modelGroups
+    const targetGroups = targetTab === 'edit' ? editModelGroups : modelGroups
     const restored = resolveModelChoice(targetGroups, { channelId: entry.channelId ?? '', model: entry.model }, defaultChannelId)
     setPrompt(entry.prompt)
     setSize(normalizeSize(entry.size))
@@ -2140,7 +2157,7 @@ export function ImageGenPanel(props: {
     setImages([])
     setPreview(null)
     setPreviewScale(1)
-    setPromptCopied(false)
+    resetPromptCopy()
     setHistoryIds({ text: null, edit: null })
     setGalleryIds({ text: null, edit: null })
     setGallerySelecting(false)
@@ -2296,7 +2313,7 @@ export function ImageGenPanel(props: {
       setError(null)
       setViewingHistoryId(null)
       setGalleryViewingId(entry.id)
-      if (restored.length > 0) openPreview(restored, 0)
+      if (restored.length > 0) openPreview(restored, 0, entry.prompt)
     } catch (caught) {
       setError(errorMessage(caught))
     }
@@ -2450,6 +2467,7 @@ export function ImageGenPanel(props: {
     : (BASE_IMAGE_RATIOS as readonly string[]).includes(option)))
   const activeSize = activeSizes.some(option => option === size) ? size : 'auto'
   const editLimit = editTargetChoices.length > 0 ? Math.min(...editTargetChoices.map(referenceLimitForChoice)) : EDIT_REFERENCE_LIMIT
+  editReferenceLimitRef.current = editLimit
   const referencePolicyWarning = tab === 'edit' && editReferences.images.length > editLimit ? tt('edit.modelLimit', { count: editLimit }) : null
   const generateDisabled = submitting || modeModels.length === 0 || promptOverLimit || (tab === 'edit' && (editReferences.reading || referencePolicyWarning !== null))
   const ecommerceSlots = ecommerce.slots.filter(slot => slot.enabled && slot.count > 0)
@@ -2508,7 +2526,7 @@ export function ImageGenPanel(props: {
                 role="button"
                 tabIndex={0}
                 title={tt('preview.open')}
-                onClick={() => { openPreview(item.images, imageIndex) }}
+                onClick={() => { openPreview(item.images, imageIndex, item.prompt) }}
               >
                 <img className={css.image} src={srcOf(image)} alt={`${group.label} ${imageIndex + 1}`} onContextMenu={event => openImageMenu(event, image)} />
                 <GenerationDurationBadge durationMs={image.durationMs} />
@@ -2576,6 +2594,9 @@ export function ImageGenPanel(props: {
     return () => node.removeEventListener('wheel', onWheel)
   }, [filteredHistory, viewingGalleryEntry, viewingHistoryId, liveBoardCurrent])
   const previewImage = preview === null ? null : preview.images[preview.index] ?? null
+  const revisedPreviewPrompt = previewImage?.revisedPrompt
+  const previewPrompt = (revisedPreviewPrompt?.trim() ? revisedPreviewPrompt : null)
+    ?? preview?.originalPrompts[preview.index] ?? ''
   const comparisonTasks = comparison === null ? [] : comparison.taskIds.map(id => tasks.find(task => task.id === id)).filter((task): task is GenerationTask => task !== undefined)
   const comparisonResults = comparisonTasks.filter(task => task.status === 'completed' && task.result !== undefined)
   const previewFrameScale = Math.max(1, previewScale)
@@ -2607,25 +2628,11 @@ export function ImageGenPanel(props: {
   }
 
   const copyPreviewPrompt = async (text: string): Promise<void> => {
-    try {
-      if (navigator.clipboard?.writeText !== undefined) {
-        await navigator.clipboard.writeText(text)
-      } else {
-        const textarea = document.createElement('textarea')
-        textarea.value = text
-        textarea.style.position = 'fixed'
-        textarea.style.opacity = '0'
-        document.body.appendChild(textarea)
-        textarea.select()
-        const copied = document.execCommand('copy')
-        textarea.remove()
-        if (!copied) throw new Error('copy failed')
-      }
-      setPromptCopied(true)
-      window.setTimeout(() => { setPromptCopied(false) }, 1800)
-    } catch {
-      setPromptCopied(false)
-    }
+    const attempt = ++promptCopyEpoch.current
+    setPromptCopyStatus('idle')
+    if (await copyPromptText(text)) {
+      if (attempt === promptCopyEpoch.current) setPromptCopyStatus('copied')
+    } else if (attempt === promptCopyEpoch.current) setPromptCopyStatus('failed')
   }
 
   const addPreviewToEdit = (): void => {
@@ -3278,7 +3285,7 @@ export function ImageGenPanel(props: {
 
             {isGeneration && tab === 'edit' ? (
               <section ref={referenceSection} className={css.card}>
-                <ReferenceImages images={editReferences.images} reading={editReferences.reading}
+                <ReferenceImages images={editReferences.images} reading={editReferences.reading} limit={editLimit}
                   onPasteImages={signal => editReferences.paste(navigator.clipboard, signal)}
                   onAdd={editReferences.add} onRemove={editReferences.remove} onClear={editReferences.clear}
                   notice={referencePolicyWarning}
@@ -3798,7 +3805,7 @@ export function ImageGenPanel(props: {
                           type="button"
                           className={css.comparisonImageButton}
                           title={tt('preview.open')}
-                          onClick={() => { openPreview(taskImages, 0) }}
+                          onClick={() => { openPreview(taskImages, 0, task.request.prompt) }}
                         >
                           <img src={srcOf(image)} alt={task.request.model} onContextMenu={event => openImageMenu(event, image, task.request)} />
                           <GenerationDurationBadge durationMs={image.durationMs} />
@@ -3821,7 +3828,7 @@ export function ImageGenPanel(props: {
           ) : null}
           {liveBoardCurrent && studioRun !== null && isGeneration ? <div ref={liveBoardRef} className={css.liveBoardWheel} data-history-wheel=""><StudioResults key={studioRun.id} run={studioRun} tasks={tasks} groups={modeGroups} busy={studioBusy} privacyMode={privacyMode}
             onRetry={slot => { void retryStudioSlot(studioRun, slot) }} onAppend={choice => { void appendStudioModel(studioRun, choice) }}
-            onPreview={(images, index) => openPreview(images, index)} onCopy={image => { void copyImage(image) }}
+            onPreview={(images, index) => openPreview(images, index, studioRun.prompt)} onCopy={image => { void copyImage(image) }}
             onShare={privacyMode ? undefined : setShareImage}
             onGalleryFolder={(image, source) => { setGalleryFolderDialog({ action: 'save', image, source }) }}
             onGallery={(image, request) => { void addToGallery(image, request) }} onConversation={image => { void addImageToConversation(image, 0) }}
@@ -3878,11 +3885,11 @@ export function ImageGenPanel(props: {
                     role="button"
                     tabIndex={0}
                     title={tt('preview.open')}
-                    onClick={() => { openPreview(images, index) }}
+                    onClick={() => { openPreview(images, index, viewingEntry?.prompt ?? viewingGalleryEntry?.prompt) }}
                     onKeyDown={(event) => {
                       if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
                         event.preventDefault()
-                        openPreview(images, index)
+                        openPreview(images, index, viewingEntry?.prompt ?? viewingGalleryEntry?.prompt)
                       }
                     }}
                   >
@@ -4052,19 +4059,25 @@ export function ImageGenPanel(props: {
                   <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.2"/><path d="M7 4.8v4.4M4.8 7h4.4M13 13l-2.8-2.8"/></svg>
                 </button>
               </div>
-              {previewImage.revisedPrompt !== undefined ? (
+              {previewPrompt.trim() !== '' ? (
                 <div className={css.lightboxCaptionRow}>
-                  <figcaption className={css.lightboxCaption} title={previewImage.revisedPrompt}>
-                    {tt('revisedPrompt', { prompt: previewImage.revisedPrompt })}
+                  <figcaption className={css.lightboxCaption} title={previewPrompt}>
+                    {revisedPreviewPrompt?.trim() ? tt('revisedPrompt', { prompt: previewPrompt }) : previewPrompt}
                   </figcaption>
-                  <button type="button" className={css.lightboxCopy} aria-label={tt(promptCopied ? 'preview.copied' : 'preview.copyPrompt')} title={tt(promptCopied ? 'preview.copied' : 'preview.copyPrompt')} onClick={() => { void copyPreviewPrompt(previewImage.revisedPrompt!) }}>
-                    {promptCopied ? (
+                  <button type="button" className={css.lightboxCopy} data-copy-preview-prompt="" aria-label={tt(promptCopyStatus === 'copied' ? 'preview.copied' : 'preview.copyPrompt')} title={tt(promptCopyStatus === 'copied' ? 'preview.copied' : 'preview.copyPrompt')} onClick={() => { void copyPreviewPrompt(previewPrompt) }}>
+                    {promptCopyStatus === 'copied' ? (
                       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 8l3 3 7-7"/></svg>
                     ) : (
                       <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="5" y="5" width="7" height="8" rx="1"/><path d="M3 10V3.8c0-.44.36-.8.8-.8H9"/></svg>
                     )}
-                    <span>{tt(promptCopied ? 'preview.copied' : 'preview.copyPrompt')}</span>
+                    <span>{tt(promptCopyStatus === 'copied' ? 'preview.copied' : 'preview.copyPrompt')}</span>
                   </button>
+                </div>
+              ) : null}
+              {promptCopyStatus === 'failed' ? (
+                <div className={css.lightboxCopyFallback}>
+                  <div role="alert">{tt('preview.copyFailed')}</div>
+                  <textarea aria-label={tt('preview.copyPrompt')} readOnly value={previewPrompt} onFocus={event => event.currentTarget.select()} onKeyDown={event => { if (event.key.startsWith('Arrow')) event.stopPropagation() }} />
                 </div>
               ) : null}
               <div className={css.lightboxMeta}>

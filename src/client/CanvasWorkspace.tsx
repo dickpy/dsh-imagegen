@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import type { CanvasAnnotation, CanvasAssetRef, CanvasConnection, CanvasDocument, CanvasFileKind, CanvasLayerInfo, CanvasLayerPlanItem, CanvasNode, CanvasRect, CanvasSkillConfigApplyResult, CanvasSkillConfigField, CanvasSkillConfigSaveResult, CanvasSkillConfigStep, CanvasSkillConfigView, CanvasSkillDescriptor, CanvasSkillLibrary, CanvasSkillOutput, CanvasSkillRunRequest, CanvasSkillTask, CanvasSketchStroke, GenerateRequest, GenerationTask, HistoryEntry } from '../protocol.ts'
 import type { ImageGenApi } from './api.ts'
+import { EDIT_REFERENCE_LIMIT } from '../edit-reference-policy.ts'
 import { errorMessage, tt } from './helpers.ts'
 import { autoRemoveBackground, canvasToDataUrl, compositeAnnotatedResult, containRect, cropRaster, drawAnnotation, loadRaster, rectBetween, transparencyRatio } from './image-ops.ts'
 import { PosterEditor } from './PosterEditor.tsx'
@@ -2621,19 +2622,18 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       let image: string | undefined
       let images: string[] | undefined
       let refName: string | undefined
+      if (referenceImages.length > EDIT_REFERENCE_LIMIT) throw new Error(tt('edit.modelLimit', { count: EDIT_REFERENCE_LIMIT }))
       if (annotationPlan !== undefined) {
         image = annotationPlan.image
         refName = 'canvas-annotated.png'
       } else if (baseAsset !== undefined) {
         image = await assetToDataUrl(baseAsset)
         refName = 'canvas-reference.png'
-        const extras: string[] = []
-        for (const reference of referenceImages.slice(1, 4)) {
-          const asset = usableAsset(reference)
-          if (asset === undefined) continue
-          try { extras.push(await assetToDataUrl(asset)) } catch { /* skip unreadable reference */ }
-        }
-        if (extras.length > 0) images = extras
+      }
+      if (image !== undefined) {
+        const baseId = annotationPlan?.sourceNodeId ?? referenceImages[0]?.id
+        const extras = referenceImages.filter(reference => reference.id !== baseId)
+        if (extras.length > 0) images = await Promise.all(extras.map(reference => assetToDataUrl(usableAsset(reference)!)))
       }
       const footprint = nodeSizeFromRatio(composerSize, IMAGE_NODE_SIZE)
       const request: GenerateRequest = {
@@ -2725,13 +2725,12 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       } else if (baseAsset !== undefined) {
         image = await assetToDataUrl(baseAsset)
         refName = 'canvas-reference.png'
-        const extras: string[] = []
-        for (const reference of references.slice(1, 4)) {
-          const asset = usableAsset(reference)
-          if (asset === undefined) continue
-          try { extras.push(await assetToDataUrl(asset)) } catch { /* skip unreadable reference */ }
-        }
-        if (extras.length > 0) images = extras
+      }
+      if (image !== undefined) {
+        const baseId = directAsset === undefined ? references[0]?.id : sourceNode?.id
+        const extras = references.filter(reference => reference.id !== baseId)
+        if (extras.length + 1 > EDIT_REFERENCE_LIMIT) throw new Error(tt('edit.modelLimit', { count: EDIT_REFERENCE_LIMIT }))
+        if (extras.length > 0) images = await Promise.all(extras.map(reference => assetToDataUrl(usableAsset(reference)!)))
       }
       const request: GenerateRequest = {
         mode: image === undefined ? 'text' : 'edit', model, prompt, size: metadata.size ?? 'auto', quality: metadata.quality ?? 'auto', n: 1, detail: '',

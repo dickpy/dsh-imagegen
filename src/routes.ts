@@ -378,7 +378,7 @@ function parseGenerateRequest(body: Record<string, unknown>): GenerateRequest | 
     ...typeof body.image === 'string' && body.image !== '' ? { image: body.image } : {},
     ...typeof body.mask === 'string' && body.mask !== '' ? { mask: body.mask } : {},
     ...Array.isArray(body.images)
-      ? { images: body.images.filter((item): item is string => typeof item === 'string' && item !== '').slice(0, 4) }
+      ? { images: body.images.filter((item): item is string => typeof item === 'string' && item !== '') }
       : {},
     ...typeof body.parentId === 'string' && body.parentId.length <= 200 ? { parentId: body.parentId } : {},
     ...Number.isInteger(body.parentImageIndex) && Number(body.parentImageIndex) >= 0 ? { parentImageIndex: Number(body.parentImageIndex) } : {},

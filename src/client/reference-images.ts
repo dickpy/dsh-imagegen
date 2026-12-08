@@ -1,31 +1,18 @@
-/** In-memory edit references; history restores their persisted bytes. Keep the host's primary + four extras contract. */
+/** In-memory edit references; history restores their persisted bytes. */
 import { useEffect, useRef, useState } from 'react'
-import { describeModel } from '../model-catalog.ts'
-import { resolveChannelProtocol, type ChannelConfig } from '../protocol.ts'
+import { EDIT_REFERENCE_LIMIT, EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
+import type { ChannelConfig } from '../protocol.ts'
 import { tt } from './helpers.ts'
 
-export const EDIT_REFERENCE_LIMIT = 5
-export const EDIT_REFERENCE_MAX_BYTES = 10 * 1024 * 1024
-// The host accepts 24 MiB JSON; 16 MiB of image bytes leaves room for base64
-// expansion, prompts and request metadata without changing the host limits.
-export const EDIT_REFERENCE_TOTAL_BYTES = 16 * 1024 * 1024
+export { EDIT_REFERENCE_LIMIT, EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES } from '../edit-reference-policy.ts'
 const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 export interface EditReference { id: string; name: string; dataUrl: string; bytes: number; parentId?: string; parentImageIndex?: number }
 export type ReferencePasteResult = 'added' | 'empty' | 'cancelled'
 
 /** Current adapter capabilities, not a claim about every vendor's API. */
-export function editReferenceLimit(model: string, channel?: Pick<ChannelConfig, 'apiUrl' | 'apiUrlFull' | 'protocol' | 'auth' | 'models'>): number {
-  if (channel?.auth === 'subscription') return EDIT_REFERENCE_LIMIT
-  if (resolveChannelProtocol(channel?.apiUrl ?? '', channel?.protocol) === 'chat-completions') return EDIT_REFERENCE_LIMIT
-  const upstream = channel?.models.find(item => item.alias === model)?.id || model
-  const { family } = describeModel(upstream)
-  if (family === 'grok' || family === 'nanobanana' || family === 'dall-e') return 1
-  if (!channel?.apiUrlFull) {
-    let modelScope = false
-    try { modelScope = new URL(channel?.apiUrl ?? '').hostname.toLowerCase() === 'api-inference.modelscope.cn' } catch { /* ordinary base URL */ }
-    if ((family === 'qwen' && !modelScope) || family === 'minimax') return 1
-  }
-  return EDIT_REFERENCE_LIMIT
+export function editReferenceLimit(model: string, channel?: Partial<ChannelConfig>): number {
+  const upstream = channel?.models?.find(item => item.alias === model)?.id || model
+  return upstreamEditReferenceLimit(upstream, channel)
 }
 
 export function clipboardImageFiles(data: DataTransfer | null): File[] {
@@ -62,7 +49,7 @@ function readFile(file: File): Promise<string> {
 
 /** Serial batches preserve selection order even when FileReader finishes out
  * of order. Clear/unmount invalidates in-flight work so old files cannot return. */
-export function useEditReferences(onError: (message: string | null) => void) {
+export function useEditReferences(onError: (message: string | null) => void, maxImages: () => number = () => EDIT_REFERENCE_LIMIT) {
   const [images, setImages] = useState<EditReference[]>([])
   const [reading, setReading] = useState(false)
   const current = useRef<EditReference[]>([])
@@ -101,8 +88,9 @@ export function useEditReferences(onError: (message: string | null) => void) {
         }
         return true
       })
-      const slots = EDIT_REFERENCE_LIMIT - current.current.length
-      if (valid.length > slots) warnings.add(tt('edit.limitReached', { count: EDIT_REFERENCE_LIMIT }))
+      const limit = maxImages()
+      const slots = Math.max(0, limit - current.current.length)
+      if (valid.length > slots) warnings.add(tt('edit.limitReached', { count: limit }))
       let bytes = current.current.reduce((sum, image) => sum + image.bytes, 0)
       const candidates = valid.slice(0, slots).filter(file => {
         if (bytes + file.size > EDIT_REFERENCE_TOTAL_BYTES) { warnings.add(tt('edit.totalTooLarge')); return false }

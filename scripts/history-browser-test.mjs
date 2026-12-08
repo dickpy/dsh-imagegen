@@ -98,6 +98,18 @@ try {
   const time = await row('text-a').locator('[data-history-started-at]').getAttribute('datetime')
   assert.equal(time, new Date(entries[0].createdAt).toISOString())
   assert.match(await row('text-a').innerText(), /2026-11-13/)
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+  await resultImages().click()
+  const copyPrompt = page.locator('[data-copy-preview-prompt]')
+  await copyPrompt.click()
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), entries[0].prompt)
+  // In particular, a browser can expose Clipboard.writeText but reject an attempt.
+  await page.evaluate(() => { navigator.clipboard.writeText = async () => { throw new Error('simulated clipboard denial') } })
+  await page.evaluate(() => {  Object.getPrototypeOf(navigator.clipboard).writeText.call(navigator.clipboard, 'previous clipboard contents') })
+  await copyPrompt.click()
+  await page.waitForFunction(expected => navigator.clipboard.readText().then(actual => actual === expected), entries[0].prompt)
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+
   const resultWheel = page.locator('[data-history-wheel]')
   await resultWheel.hover()
   await page.mouse.wheel(0, 300)

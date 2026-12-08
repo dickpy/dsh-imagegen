@@ -1,5 +1,5 @@
 /** Inline image-to-prompt workspace. Opening or selecting an image never runs a request. */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ScanText, Copy, ArrowDownToLine, Upload, Settings } from 'lucide-react'
 import { StudioActionButton } from './StudioActionButton.tsx'
 import type { ImageGenApi } from './api.ts'
@@ -48,6 +48,15 @@ export function ReversePromptWorkspace({ api, file, onFile, ready, onSettings, o
     const image = Array.from(files).find(candidate => candidate.type.startsWith('image/'))
     if (image) onFile(image)
   }
+  // This surface owns the whole file drag lifecycle. Letting enter/over
+  // reach the host while swallowing drop leaves its global overlay armed.
+  const ownFileDrag = (event: DragEvent<HTMLElement>): boolean => {
+    const transfer = event.dataTransfer
+    if (!active || (!Array.from(transfer.types).includes('Files') && transfer.files.length === 0)) return false
+    event.stopPropagation()
+    if (event.type !== 'dragleave') event.preventDefault()
+    return true
+  }
   const run = async (): Promise<void> => {
     if (!file || busy.current) return
     if (!ready) { onSettings(); return }
@@ -67,8 +76,10 @@ export function ReversePromptWorkspace({ api, file, onFile, ready, onSettings, o
     }
   }
   return <section ref={root} tabIndex={-1} className={css.workspace} data-reverse-workspace="" aria-label={tt('prompt.reverse.title')}
-    onDragOver={event => { event.preventDefault() }}
-    onDrop={event => { event.preventDefault(); event.stopPropagation(); select(event.dataTransfer.files) }}
+    onDragEnter={ownFileDrag}
+    onDragOver={event => { if (ownFileDrag(event)) event.dataTransfer.dropEffect = 'copy' }}
+    onDragLeave={ownFileDrag}
+    onDrop={event => { if (ownFileDrag(event)) select(event.dataTransfer.files) }}
     onPaste={event => { if (event.clipboardData.files.length) { event.preventDefault(); event.stopPropagation(); select(event.clipboardData.files) } }}>
     <header className={css.header}>
       <span className={css.eyebrow}>IMAGE → PROMPT</span>

@@ -9,6 +9,7 @@
  */
 
 import { promises as fs } from 'node:fs'
+import { EDIT_REFERENCE_LIMIT, EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES } from './edit-reference-policy.ts'
 import { pickImageMetadata } from './image-metadata.ts'
 import path from 'node:path'
 import type { GenerateMode, HistoryEntry, HistoryEntryInput } from './protocol.ts'
@@ -282,8 +283,8 @@ export async function appendHistory(input: HistoryEntryInput): Promise<HistoryEn
       }
       const refs = input.refs ?? []
       const sizes = refs.map(ref => Buffer.byteLength(ref.b64, 'base64'))
-      if (sizes.every(size => size <= 10 * 1024 * 1024) && sizes.reduce((sum, size) => sum + size, 0) <= 16 * 1024 * 1024) {
-        for (const [index, ref] of refs.slice(0, 5).entries()) {
+      if (refs.length <= EDIT_REFERENCE_LIMIT && sizes.every(size => size <= EDIT_REFERENCE_MAX_BYTES) && sizes.reduce((sum, size) => sum + size, 0) <= EDIT_REFERENCE_TOTAL_BYTES) {
+        for (const [index, ref] of refs.entries()) {
           const file = `${prefix}-ref-${index}.${extensionOf(ref.mime)}`
           await writeImage(path.join(refsDir(root), file), ref.b64)
           storedRefs.push({ file, mime: ref.mime })

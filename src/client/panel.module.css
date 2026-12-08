@@ -3380,6 +3380,27 @@ html[data-dsh-imagegen-chat-collapsed] [data-dsh-imagegen-chat-resizer] {
   white-space: nowrap;
 }
 
+.lightboxCopyFallback {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.lightboxCopyFallback textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 52px;
+  resize: vertical;
+  padding: 6px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.4);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.45);
+  color: inherit;
+  font: inherit;
+}
+
 .lightboxMeta {
   display: flex;
   align-items: center;

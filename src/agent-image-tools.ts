@@ -7,6 +7,7 @@ import type { AttachmentStore, ImageAttachmentRef, ImageMediaType } from '@deeps
 import type {} from '@deepseek-ai/dsh-attachment'
 import type {} from '@deepseek-ai/dsh-tools'
 import { describeModel, imageRatiosFor } from './model-catalog.ts'
+import { channelModelSupportsEdit, upstreamEditReferenceLimit } from './edit-reference-policy.ts'
 import { ImageGenError } from './engine.ts'
 import type { ImageGenerationRuntime, RuntimeChannel } from './generation-runtime.ts'
 import { detectImageMime } from './image-format.ts'
@@ -290,9 +291,9 @@ export async function submitAgentImageEdit(
   const defaultChannel = config.channels.find(channel => channel.id === config.defaultChannelId) ?? config.channels[0]
   const fallbackModel = defaultChannel?.models[0]?.alias ?? config.channels.flatMap(channel => channel.models)[0]?.alias ?? ''
   let picked = resolveAgentImageModel(config, config.defaultModel?.trim() || fallbackModel)
-  if (!describeModel(picked.upstream).supportsEdit) {
+  if (!channelModelSupportsEdit(picked.upstream, picked.channel)) {
     const editable = config.channels.flatMap(channel => channel.models.map(model => ({ channel, alias: model.alias, upstream: model.id })))
-      .find(candidate => describeModel(candidate.upstream).supportsEdit && hasChannelAuthentication(candidate.channel))
+      .find(candidate => channelModelSupportsEdit(candidate.upstream, candidate.channel) && hasChannelAuthentication(candidate.channel))
     if (!editable) throw new ImageGenError('No configured model supports image editing.', 'edit-model-unavailable')
     picked = editable
   }
@@ -558,7 +559,7 @@ export function registerAgentImageTools(
     })),
     ctx.tools.register(defineTool({
       name: 'edit_image',
-      description: 'Edit an image. By default this tool call stays pending until the task reaches a final state; completed images are shown beside this tool call, while the model receives their attachment references, without creating a user message. Set wait_for_completion to false for background mode, then use get_image_generation_task explicitly. source_image must be an image reference returned by a completed generation or get_image_generation_task; pass that entire object unchanged. Alternatively set source to "canvas_selection" to use the image node the user selected on the infinite canvas. reference_images adds up to four more references for models that accept several (gpt-image, seedream and SenseNova families send them all); other families (grok-imagine, nanobanana, minimax, dall-e, qwen) use source_image alone. Only configured image models are allowed; omit model to use the configured default image model (or the first model when none is configured).',
+      description: 'Edit an image. By default this tool call stays pending until the task reaches a final state; completed images are shown beside this tool call, while the model receives their attachment references, without creating a user message. Set wait_for_completion to false for background mode, then use get_image_generation_task explicitly. source_image must be an image reference returned by a completed generation or get_image_generation_task; pass that entire object unchanged. Alternatively set source to "canvas_selection" to use the image node the user selected on the infinite canvas. reference_images adds up to nine more references for models that accept several; narrower channels reject requests over their supported limit. Only configured image models are allowed; omit model to use the configured default image model (or the first model when none is configured).',
       parameters: {
         prompt: { type: 'string', required: true, description: 'How to transform the source image.' },
         source_image: { ...imageRefSchema, description: 'Image reference returned by get_image_generation_task. Required unless source is "canvas_selection".' },
@@ -566,7 +567,7 @@ export function registerAgentImageTools(
         reference_images: {
           type: 'array',
           items: imageRefSchema,
-          description: 'Up to four additional reference images (product shots, style references, extra angles). Only gpt-image, seedream and SenseNova families send every reference; other providers use source_image alone.',
+          description: 'Up to nine additional reference images (product shots, style references, extra angles). Only use multiple references if the selected channel supports them.',
         },
         model: { type: 'string', description: 'One of the configured image models. Defaults to the configured default image model, or the first model when none is configured.' },
         size: { type: 'string', description: 'Aspect ratio such as 1:1, 16:9, 9:16, or auto.' },
@@ -594,11 +595,15 @@ export function registerAgentImageTools(
         } else {
           throw new ImageGenError('source_image is required unless source is "canvas_selection".', 'source-image-missing')
         }
+        const referenceLimit = upstreamEditReferenceLimit(picked.upstream, picked.channel)
+        if ((args.reference_images?.length ?? 0) + 1 > referenceLimit) {
+          throw new ImageGenError(`当前渠道和模型最多支持 ${referenceLimit} 张参考图（含原图）`, 'edit-too-many-references')
+        }
         // Read every reference before submitting: a missing attachment must fail
         // the call, not the task the provider has already been billed for.
         const [reference, ...extra] = await Promise.all([
           ctx.attachments.readImage(sourceRef, exec.signal),
-          ...(args.reference_images ?? []).slice(0, 4)
+          ...(args.reference_images ?? [])
             .map(item => ctx.attachments.readImage(restoreRef(item), exec.signal)),
         ])
         const task = runtime.queue.submit({

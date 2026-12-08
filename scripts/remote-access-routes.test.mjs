@@ -69,3 +69,35 @@ test('cross-site request metadata rejects all routes even for a valid owner', as
   const { routes } = fixture()
   for (const route of routes) assert.equal((await invoke(route, {}, { origin: undefined, 'sec-fetch-site': 'cross-site' })).status, 403, route.path)
 })
+
+test('host generation resolves the channel and forwards ten references or opt-in JSON as configured', async t => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
+  const image = `data:image/png;base64,${png}`
+  const channel = { id: 'multi', name: 'Multi', preset: '', apiUrl: 'https://default.example/v1', apiKey: 'test', apiUrlFull: false,
+    models: [{ alias: 'public-alias', id: 'gpt-image-2' }] }
+  const json = { ...channel, id: 'special', apiUrl: 'https://special.example/v1', editViaGenerations: true,
+    models: [{ alias: 'public-alias', id: 'provider/model-b' }] }
+  const calls = [], saved = []
+  t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    calls.push({ url, body })
+    return Response.json({ data: [{ b64_json: png }] })
+  })
+  const routes = makeRoutes({
+    resolve: () => ({ apiUrl: '', apiKey: '' }),
+    resolveChannels: () => ({ channels: [channel, json], defaultChannelId: 'multi' }),
+    resolveRemoteAccess: () => 'trusted-host',
+    resolveConnection: () => ({ browserPeer: { id: 'owner' }, admit: () => ({ peer: { id: 'owner' } }) }),
+    history: { append: async entry => { saved.push(entry); return [] } },
+  })
+  const route = routes.find(r => r.path === '/api/dsh-imagegen/generate')
+  const request = { mode: 'edit', model: 'public-alias', prompt: 'Test reference', size: '1:1', image }
+  assert.equal((await invoke(route, { ...request, images: Array(9).fill(image) })).body.ok, true)
+  assert.equal(calls[0].body.getAll('image[]').length, 10)
+  assert.equal(saved[0].refs.length, 10)
+  assert.equal((await invoke(route, { ...request, images: Array(10).fill(image) })).body.code, 'edit-too-many-references')
+  assert.equal((await invoke(route, { ...request, channelId: 'special' })).body.ok, true)
+  assert.deepEqual(calls[1], { url: 'https://special.example/v1/images/generations', body: JSON.stringify({
+    model: 'provider/model-b', prompt: request.prompt, image, image_size: '1024x1024', num_inference_steps: 20, guidance_scale: 7.5,
+  }) })
+  assert.equal(calls.length, 2)
+})

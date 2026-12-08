@@ -12,6 +12,7 @@ import { isChatCompletionsUrl, resolveChannelProtocol, type ChannelProtocolPrefe
 import { detectImageMime } from './image-format.ts'
 import { imageDimensions } from './image-dimensions.ts'
 import { describeModel, familyIdOf, modelFamily, promptCharLimit } from './model-catalog.ts'
+import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, upstreamEditReferenceLimit, usesJsonGenerationEdits } from './edit-reference-policy.ts'
 import { validImageExtraBody, type ImageExtraBody } from './image-extra-body.ts'
 import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
 
@@ -23,6 +24,8 @@ export interface UpstreamConfig {
   apiKey: string
   /** Use apiUrl verbatim as the generation endpoint instead of appending /images/*. */
   apiUrlFull?: boolean
+  /** Use JSON /images/generations for a one-image edit. */
+  editViaGenerations?: boolean
   /** Watermark preference for models that advertise the capability. */
   watermark?: boolean
   /** Prompt expansion preference for models that advertise the capability. */
@@ -163,7 +166,6 @@ function downloadBudgetMs(upstream: UpstreamConfig): number {
 }
 
 /** Cap on the reference image payload (edit mode), in bytes. */
-const MAX_EDIT_IMAGE_BYTES = 10 * 1024 * 1024
 
 /** Sizes dall-e-3 accepts; anything else falls back to its square default. */
 const DALLE3_SIZES = new Set(['1024x1024', '1792x1024', '1024x1792'])
@@ -1029,13 +1031,13 @@ async function pollAsyncTask(
 }
 
 /** Merge channel fields without overwriting explicit Agent values with the same wire key. */
-function applyImageExtraBody(body: Record<string, unknown> | FormData, extra: ImageExtraBody, request: GenerateRequest, model: string): void {
+function applyImageExtraBody(body: Record<string, unknown> | FormData, extra: ImageExtraBody, request: GenerateRequest, model: string, jsonEdit: boolean): void {
   const family = modelFamily(model)
   const explicit = request.toolOverrides ?? []
   const form = body instanceof FormData ? body : undefined
   for (const [key, value] of Object.entries(extra)) {
     const alreadySet = form === undefined ? Object.hasOwn(body, key) : form.has(key)
-    const toolOwnsKey = (key === 'aspect_ratio' && explicit.includes('size'))
+    const toolOwnsKey = ((key === 'aspect_ratio' || key === 'image_size' && jsonEdit) && explicit.includes('size'))
       || (key === 'size' && (explicit.includes('size')
         || (['gpt-image', 'sensenova', 'seedream'].includes(family) && explicit.includes('quality'))))
       || (['quality', 'image_size', 'resolution'].includes(key) && explicit.includes('quality'))
@@ -1064,6 +1066,7 @@ async function requestOneImage(
   signal?: AbortSignal,
 ): Promise<GeneratedImage[]> {
   const modelScope = isModelScopeInference(baseUrl)
+  const jsonEdit = request.mode === 'edit' && upstream.editViaGenerations === true
   const headers: Record<string, string> = {
     authorization: `Bearer ${upstream.apiKey.trim()}`,
     ...(modelScope ? { 'X-ModelScope-Async-Mode': 'true' } : {}),
@@ -1082,7 +1085,7 @@ async function requestOneImage(
       } catch {
         throw new ImageGenError('参考图片数据无法解码', 'edit-image-invalid')
       }
-      if (bytes.byteLength > MAX_EDIT_IMAGE_BYTES) {
+      if (bytes.byteLength > EDIT_REFERENCE_MAX_BYTES) {
         throw new ImageGenError('参考图片超过 10MB 上限', 'edit-image-too-large')
       }
       return { bytes, mime: parsed.mime, filename: `reference.${extensionOf(parsed.mime)}` }
@@ -1090,11 +1093,21 @@ async function requestOneImage(
     const primary = decodeReference(request.image)
     const extras = (request.images ?? [])
       .filter(img => typeof img === 'string' && img !== '')
-      .slice(0, 4)
       .map(decodeReference)
     // Grok Imagine /images/edits takes a JSON image_url object (a base64 data
     // URI is accepted) instead of OpenAI's multipart form-data upload.
-    if (isGrokImagine(params.model)) {
+    if (jsonEdit) {
+      headers['content-type'] = 'application/json'
+      const imageSize = params.image_size ?? params.size
+      payloadBody = {
+        model: params.model,
+        prompt: request.prompt,
+        image: request.image,
+        ...(imageSize === undefined ? {} : { image_size: imageSize }),
+        num_inference_steps: 20,
+        guidance_scale: 7.5,
+      }
+    } else if (isGrokImagine(params.model)) {
       headers['content-type'] = 'application/json'
       payloadBody = {
         model: params.model,
@@ -1118,7 +1131,7 @@ async function requestOneImage(
       payloadBody = {
         prompt: request.prompt,
         ...params,
-        images: [request.image, ...(request.images ?? []).filter(img => typeof img === 'string' && img !== '').slice(0, 4)]
+        images: [request.image, ...(request.images ?? []).filter(img => typeof img === 'string' && img !== '')]
           .map(image_url => ({ image_url })),
       }
     } else if (isSeedream(params.model)) {
@@ -1129,7 +1142,7 @@ async function requestOneImage(
       payloadBody = {
         model: params.model,
         prompt: request.prompt,
-        image: [request.image, ...(request.images ?? []).filter(img => typeof img === 'string' && img !== '').slice(0, 4)],
+        image: [request.image, ...(request.images ?? []).filter(img => typeof img === 'string' && img !== '')],
         ...params.size !== undefined ? { size: params.size } : {},
         ...params.resolution !== undefined ? { resolution: params.resolution } : {},
         response_format: isVolcSeedream(params.model) ? 'url' : 'b64_json',
@@ -1152,7 +1165,7 @@ async function requestOneImage(
         const mask = parseDataUrl(request.mask)
         if (mask === undefined || mask.mime !== 'image/png') throw new ImageGenError('遮罩必须为 PNG 图片', 'mask-invalid')
         const bytes = Buffer.from(mask.base64, 'base64')
-        if (bytes.length > MAX_EDIT_IMAGE_BYTES) throw new ImageGenError('遮罩超过 10MB 上限', 'mask-too-large')
+        if (bytes.length > EDIT_REFERENCE_MAX_BYTES) throw new ImageGenError('遮罩超过 10MB 上限', 'mask-too-large')
         const maskSize = imageDimensions(bytes), imageSize = imageDimensions(primary.bytes)
         if (detectImageMime(bytes) !== 'image/png' || maskSize === undefined || imageSize === undefined || maskSize.width !== imageSize.width || maskSize.height !== imageSize.height) throw new ImageGenError('遮罩尺寸必须与第一张参考图片一致', 'mask-size-mismatch')
         form.append('mask', new Blob([bytes], { type: 'image/png' }), 'mask.png')
@@ -1172,14 +1185,14 @@ async function requestOneImage(
   }
 
   const extraBody = upstream.extraBody
-  if (extraBody !== undefined) applyImageExtraBody(payloadBody, extraBody, request, params.model)
+  if (extraBody !== undefined) applyImageExtraBody(payloadBody, extraBody, request, params.model, jsonEdit)
   const body = payloadBody instanceof FormData ? payloadBody : JSON.stringify(payloadBody)
 
   const budget = requestSignal(signal, UPSTREAM_TIMEOUT_MS)
   try {
     let response: Response
     // Seedream has no /images/edits endpoint: both modes hit generations.
-    const endpoint = request.mode === 'edit' && !isSeedream(params.model)
+    const endpoint = request.mode === 'edit' && !jsonEdit && !isSeedream(params.model)
       ? '/images/edits'
       : '/images/generations'
     const requestUrl = endpointUrl(upstream, baseUrl, endpoint)
@@ -1443,7 +1456,7 @@ async function generateQwenImage(
     const parsed = parseDataUrl(request.image)
     if (parsed === undefined) throw new ImageGenError('参考图片格式无效', 'edit-image-invalid')
     const bytes = Buffer.from(parsed.base64, 'base64')
-    if (bytes.byteLength > MAX_EDIT_IMAGE_BYTES) {
+    if (bytes.byteLength > EDIT_REFERENCE_MAX_BYTES) {
       throw new ImageGenError('参考图片超过 10MB 上限', 'edit-image-too-large')
     }
     content.push({ image: request.image })
@@ -1588,7 +1601,7 @@ async function generateMiniMaxImage(
     const parsed = parseDataUrl(request.image)
     if (parsed === undefined) throw new ImageGenError('参考图片格式无效', 'edit-image-invalid')
     const bytes = Buffer.from(parsed.base64, 'base64')
-    if (bytes.byteLength > MAX_EDIT_IMAGE_BYTES) {
+    if (bytes.byteLength > EDIT_REFERENCE_MAX_BYTES) {
       throw new ImageGenError('参考图片超过 10MB 上限', 'edit-image-too-large')
     }
     // image-01 takes exactly one character reference per request.
@@ -1703,7 +1716,6 @@ async function requestOneChatImage(
         { type: 'text', text: request.prompt },
         ...[request.image, ...(request.images ?? [])]
           .filter((value): value is string => typeof value === 'string' && value !== '')
-          .slice(0, 5)
           .map(url => ({ type: 'image_url', image_url: { url } })),
       ]
     : request.prompt
@@ -1793,6 +1805,26 @@ async function generateChatCompletionImages(
   return fanOutResult(settled, count)
 }
 
+/** Check references before any attempt, including native adapters and Agent calls. */
+export function validateEditReferences(request: GenerateRequest, limit: number): void {
+  if (typeof request.image !== 'string' || request.image === '') {
+    throw new ImageGenError('图生图需要上传参考图片', 'edit-image-missing')
+  }
+  const references = [request.image, ...(request.images ?? []).filter(reference => reference !== '')]
+  if (references.length > limit) {
+    throw new ImageGenError(`当前渠道和模型最多支持 ${limit} 张参考图，当前 ${references.length} 张`, 'edit-too-many-references')
+  }
+  let totalBytes = 0
+  for (const reference of references) {
+    const parsed = parseDataUrl(reference)
+    if (parsed === undefined) throw new ImageGenError('参考图片格式无效', 'edit-image-invalid')
+    const bytes = Buffer.byteLength(parsed.base64, 'base64')
+    if (bytes > EDIT_REFERENCE_MAX_BYTES) throw new ImageGenError('参考图片超过 10MB 上限', 'edit-image-too-large')
+    totalBytes += bytes
+    if (totalBytes > EDIT_REFERENCE_TOTAL_BYTES) throw new ImageGenError('参考图片合计超过 16MB 上限', 'edit-images-too-large')
+  }
+}
+
 /**
  * Forward one generate request to the configured endpoint. The requested image
  * count is satisfied with N parallel single-image requests (the `n` batch
@@ -1804,19 +1836,22 @@ export async function generateImage(upstream: UpstreamConfig, request: GenerateR
   const baseUrl = normalizeModelScopeBaseUrl(configuredBaseUrl, upstream.apiUrlFull === true)
   if (baseUrl === '') throw new ImageGenError('api_url 未配置：请先在「设置 → 生图配置」中填写', 'config-missing')
   if (upstream.apiKey.trim() === '') throw new ImageGenError('api_key 未配置：请先在「设置 → 生图配置」中填写', 'config-missing')
-  if (request.mask !== undefined && (request.mode !== 'edit' || resolveChannelProtocol(baseUrl, upstream.protocol) === 'chat-completions' || ['grok', 'nanobanana', 'seedream', 'sensenova', 'qwen', 'minimax', 'zhipu', 'cloudflare'].includes(modelFamily(wireModel(request))))) {
+  const protocol = resolveChannelProtocol(baseUrl, upstream.protocol)
+  const jsonEdit = request.mode === 'edit' && usesJsonGenerationEdits(upstream)
+  if (request.mask !== undefined && (request.mode !== 'edit' || jsonEdit || protocol === 'chat-completions' || ['grok', 'nanobanana', 'seedream', 'sensenova', 'qwen', 'minimax', 'zhipu', 'cloudflare'].includes(modelFamily(wireModel(request))))) {
     throw new ImageGenError('当前模型或渠道协议不支持原生遮罩，请选择支持 images/edits 遮罩的 GPT Image 等 API 模型', 'mask-unsupported')
   }
-  if (resolveChannelProtocol(baseUrl, upstream.protocol) === 'chat-completions') {
+  if (request.mode === 'edit') validateEditReferences(request, upstreamEditReferenceLimit(wireModel(request), upstream))
+  if (protocol === 'chat-completions') {
     return finalizeResult(await generateChatCompletionImages(upstream, baseUrl, request, options.signal), request)
   }
-  if (upstream.preset === 'cloudflare-workers-ai' || modelFamily(wireModel(request)) === 'cloudflare') {
+  if (!jsonEdit && (upstream.preset === 'cloudflare-workers-ai' || modelFamily(wireModel(request)) === 'cloudflare')) {
     return finalizeResult(await generateCloudflareImage(baseUrl, upstream, request, options), request)
   }
   // A complete URL is an explicit escape hatch to the exact provider endpoint:
   // use the generic OpenAI-compatible request shape instead of native family
   // routing or appending another path.
-  if (upstream.apiUrlFull !== true) {
+  if (!jsonEdit && upstream.apiUrlFull !== true) {
     const model = wireModel(request)
     const namespace = model.includes('/')
     // Keep qualified relay IDs on Images unless the channel is the native provider.

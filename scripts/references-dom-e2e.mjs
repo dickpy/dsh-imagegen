@@ -100,6 +100,11 @@ try {
   resolveClipboard([{ types: ['image/png'], getType: async () => png }])
   await waitFor(() => !paste.disabled, 'parent reset releases the pending paste action')
   assert.equal(count(), 0, 'New creation also cancels a pending paste at the state owner')
+  const eleven = Array.from({ length: 11 }, (_, i) => new window.File(['image'], `ref-${i + 1}.png`, { type: 'image/png' }))
+  fire(card, 'drop', { ...transfer, files: eleven })
+  await waitFor(() => count() === 10, '11 uploads capped at 10')
+  await waitFor(() => doc.body.textContent.includes('最多添加 10 张'), 'extra reference rejection is visible')
+  assert.equal(doc.querySelectorAll('[data-edit-reference] img')[9].alt, 'ref-10.png')
   assert.deepEqual(errors, [])
   console.log('PASS reference DOM E2E: external/nested/repeated drops release host overlay, chat isolation, invalid/cancelled/native drops, keyboard/button paste and clipboard failures/cancellation')
 } finally {
