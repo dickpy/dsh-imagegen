@@ -9,6 +9,7 @@ import {
   normalizeDetail,
   normalizeQuality,
   normalizeSize,
+  qualityOptionsFor,
   readGenerationSettings,
   writeGenerationSettings,
 } from '../src/client/generation-settings.ts'
@@ -73,6 +74,7 @@ test('#68 legacy sizes and qualities from older records still load', () => {
   assert.equal(normalizeQuality('medium'), '2k')
   assert.equal(normalizeQuality('low'), '1k')
   assert.equal(normalizeQuality('2k'), '2k')
+  assert.equal(normalizeQuality('8k'), '8k')
   assert.equal(normalizeQuality('nonsense'), 'auto')
   assert.equal(normalizeDetail('standard'), 'standard')
   assert.equal(normalizeDetail('ultra'), '')
@@ -100,6 +102,15 @@ test('#68 the image count is clamped into the supported range', () => {
 
   const restored = readGenerationSettings(memoryStorage({ [GENERATION_SETTINGS_STORAGE_KEY]: JSON.stringify({ count: 7 }) }))
   assert.equal(restored.count, 4)
+})
+
+test('8K is offered only when every target model supports Nano Banana 3 quality tiers', () => {
+  assert.ok(qualityOptionsFor(['nanobanana3']).includes('8k'))
+  assert.ok(qualityOptionsFor(['google/gemini-nano-banana-3']).includes('8k'))
+  assert.ok(!qualityOptionsFor(['nanobanana2']).includes('8k'))
+  assert.ok(!qualityOptionsFor(['gpt-image-2']).includes('8k'))
+  assert.ok(!qualityOptionsFor(['nanobanana3', 'gpt-image-2']).includes('8k'))
+  assert.ok(!qualityOptionsFor([]).includes('8k'))
 })
 
 test('#68 malformed payloads degrade to defaults instead of throwing', () => {

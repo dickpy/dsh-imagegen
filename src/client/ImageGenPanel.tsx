@@ -54,12 +54,12 @@ import {
   compareChoice,
   compareKey,
   GENERATION_DETAILS as DETAILS,
-  GENERATION_QUALITIES as QUALITIES,
   GENERATION_SIZES as SIZES,
   normalizeCount,
   normalizeDetail,
   normalizeQuality,
   normalizeSize,
+  qualityOptionsFor,
   readGenerationSettings,
   writeGenerationSettings,
 } from './generation-settings.ts'
@@ -1639,7 +1639,7 @@ export function ImageGenPanel(props: {
       mode: tab === 'edit' ? 'edit' : 'text',
       prompt: promptText,
       size: activeSizes.some(option => option === size) ? size : 'auto',
-      quality,
+      quality: activeQuality,
       n: count,
       detail,
       ...(tab === 'edit' && editMask !== undefined ? { mask: editMask } : {}),
@@ -1742,7 +1742,7 @@ export function ImageGenPanel(props: {
         model: selectedChoice.model,
         prompt: ecommerceSlotPrompt(ecommerce, slot, index),
         size: ecommerce.size,
-        quality,
+        quality: activeQuality,
         n: 1,
         detail,
         ...(selectedChoice.channelId === '' ? {} : { channelId: selectedChoice.channelId }),
@@ -2186,7 +2186,7 @@ export function ImageGenPanel(props: {
       model,
       prompt: prompt.trim(),
       size,
-      quality,
+      quality: activeQuality,
       detail,
       ...editReferences.images.length > 0 ? { refName: editReferences.images.map(image => image.name).join('、') } : {},
     }
@@ -2459,13 +2459,20 @@ export function ImageGenPanel(props: {
 
   const editTargetChoices = (compareEnabled ? compareModels.map(modelChoiceFromKey).filter((choice): choice is ModelPickerValue => choice !== undefined) : [resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)])
     .filter(choice => modeGroups.some(group => group.id === choice.channelId && group.models.includes(choice.model)))
-  const targetRatios = editTargetChoices.map(choice => imageRatiosFor(
-    config?.channels?.find(channel => channel.id === choice.channelId)?.models.find(mapping => mapping.alias === choice.model)?.id ?? choice.model,
-  ))
+  const upstreamIdForChoice = (choice: ModelPickerValue): string =>
+    config?.channels?.find(channel => channel.id === choice.channelId)?.models.find(mapping => mapping.alias === choice.model)?.id ?? choice.model
+  const targetRatios = editTargetChoices.map(choice => imageRatiosFor(upstreamIdForChoice(choice)))
   const activeSizes = SIZES.filter(option => option === 'auto' || (targetRatios.length > 0
     ? targetRatios.every(ratios => ratios.includes(option))
     : (BASE_IMAGE_RATIOS as readonly string[]).includes(option)))
   const activeSize = activeSizes.some(option => option === size) ? size : 'auto'
+  // 8K is a Nano Banana 3 capability. Keep the historical 1K/2K/4K choices
+  // for every model, and reveal 8K only when every target model accepts it.
+  const qualityTargetChoices = workspace === 'ecommerce'
+    ? [resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)]
+    : editTargetChoices
+  const activeQualities = qualityOptionsFor(qualityTargetChoices.map(upstreamIdForChoice))
+  const activeQuality = activeQualities.some(option => option === quality) ? quality : 'auto'
   const editLimit = editTargetChoices.length > 0 ? Math.min(...editTargetChoices.map(referenceLimitForChoice)) : EDIT_REFERENCE_LIMIT
   editReferenceLimitRef.current = editLimit
   const referencePolicyWarning = tab === 'edit' && editReferences.images.length > editLimit ? tt('edit.modelLimit', { count: editLimit }) : null
@@ -3267,7 +3274,7 @@ export function ImageGenPanel(props: {
                     disabled={submitting}
                     onChange={choice => { setModelChannelId(choice.channelId); setModel(choice.model) }}
                   />
-                  <div className={css.optionRow}>{QUALITIES.map(option => <Pill key={option} active={quality === option} onClick={() => { setQuality(option) }} className={css.optionPill}>{tt(`quality.${option}` as const)}</Pill>)}</div>
+                  <div className={css.optionRow}>{activeQualities.map(option => <Pill key={option} active={activeQuality === option} onClick={() => { setQuality(option) }} className={css.optionPill}>{tt(`quality.${option}` as const)}</Pill>)}</div>
                 </div>
                 <input
                   ref={ecommerceFileInput}
@@ -3361,10 +3368,10 @@ export function ImageGenPanel(props: {
               <div className={css.paramGroup}>
                 <span className={css.paramLabel}>{tt('params.quality')}</span>
                 <div className={css.optionRow}>
-                  {QUALITIES.map(option => (
+                  {activeQualities.map(option => (
                     <Pill
                       key={option}
-                      active={quality === option}
+                      active={activeQuality === option}
                       onClick={() => { setQuality(option) }}
                       className={css.optionPill}
                     >

@@ -21,7 +21,7 @@ import { ChannelsForm, type ChannelDraft, type ChannelsFormActions, type Channel
 import { ImageGenApi } from './api.ts'
 import type { ImageGenScope } from './settings-scope.ts'
 import { validImageExtraBody } from '../image-extra-body.ts'
-import { describeModel } from '../model-catalog.ts'
+import { describeModel, isNanoBanana3 } from '../model-catalog.ts'
 import { IMAGE_MODEL_API, PLUGIN_VERSION, PRESETS_API, PROMPT_ENHANCE_API, USAGE_API, CANVAS_SKILL_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, SUBSCRIPTION_PROVIDER_DISPLAY_NAMES, DEFAULT_SUBSCRIPTION_MODELS, EXPERIMENTAL_SUBSCRIPTION_PROVIDERS, isChatCompletionsUrl, isSubscriptionProvider, resolveChannelProtocol, type ModelMapping, type PresetProviderView, type SubscriptionProvider } from '../protocol.ts'
 import type { ImageGenKey } from './locales.ts'
 import { tt, errorMessage, type TranslateValues } from './helpers.ts'
@@ -1735,6 +1735,17 @@ function ChannelEditor(props: {
   const initialExtraBody = channel.extraBody === undefined ? '' : JSON.stringify(channel.extraBody, null, 2)
   const [extraBodyDraft, setExtraBodyDraft] = useState(initialExtraBody)
   const [extraBodyInvalid, setExtraBodyInvalid] = useState(false)
+  const nanoBanana3Models = channel.models.filter(model => isNanoBanana3(model.id.trim() || model.alias))
+  const mergeExtraBodyPreset = (preset: Record<string, unknown>): void => {
+    try {
+      const parsed: unknown = extraBodyDraft.trim() === '' ? {} : JSON.parse(extraBodyDraft)
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('object required')
+      setExtraBodyDraft(JSON.stringify({ ...parsed as Record<string, unknown>, ...preset }, null, 2))
+      setExtraBodyInvalid(false)
+    } catch {
+      setExtraBodyInvalid(true)
+    }
+  }
   const applyExtraBody = (): void => {
     try {
       const extra: unknown = extraBodyDraft.trim() === '' ? {} : JSON.parse(extraBodyDraft)
@@ -1953,6 +1964,20 @@ function ChannelEditor(props: {
           <p className={css.fieldHint} role={extraBodyInvalid ? 'alert' : undefined}>
             {t(extraBodyInvalid ? 'channels.extraBodyInvalid' : 'channels.extraBodyHint')}
           </p>
+          {nanoBanana3Models.length > 0 ? (
+            <div className={css.extraBodyPresets}>
+              <span>{t('channels.extraBodyPresets')}</span>
+              <button type="button" className={css.addModel} disabled={!props.writable} onClick={() => mergeExtraBodyPreset({ background: 'transparent', mime_type: 'image/png' })}>
+                {t('channels.extraBodyTransparent')}
+              </button>
+              <button type="button" className={css.addModel} disabled={!props.writable} onClick={() => mergeExtraBodyPreset({ thinking_level: 'high' })}>
+                {t('channels.extraBodyThinking')}
+              </button>
+              <button type="button" className={css.addModel} disabled={!props.writable} onClick={() => mergeExtraBodyPreset({ tools: [{ type: 'google_search' }] })}>
+                {t('channels.extraBodySearch')}
+              </button>
+            </div>
+          ) : null}
           <button type="button" className={css.addModel} disabled={!props.writable || extraBodyDraft === initialExtraBody}
             onClick={applyExtraBody}>{t('channels.extraBodyApply')}</button>
         </details> : null}

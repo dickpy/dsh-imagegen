@@ -11,7 +11,7 @@
 import { isChatCompletionsUrl, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
 import { detectImageMime } from './image-format.ts'
 import { imageDimensions } from './image-dimensions.ts'
-import { describeModel, familyIdOf, modelFamily, promptCharLimit } from './model-catalog.ts'
+import { describeModel, familyIdOf, isNanoBanana3, modelFamily, promptCharLimit } from './model-catalog.ts'
 import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, upstreamEditReferenceLimit, usesJsonGenerationEdits } from './edit-reference-policy.ts'
 import { validImageExtraBody, type ImageExtraBody } from './image-extra-body.ts'
 import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
@@ -535,13 +535,14 @@ function effectiveParams(request: GenerateRequest, upstream: UpstreamConfig): {
   // rejects higher tiers is its own call), and base64 output keeps any signed
   // result URLs from expiring before the host downloads them.
   if (isNanoBanana(model)) {
+    const imageSize = request.quality === '8k' && !isNanoBanana3(model) ? '4K' : request.quality.toUpperCase()
     return {
       model,
       ...request.size !== '' && request.size !== 'auto'
         ? { aspect_ratio: request.size }
         : {},
       ...request.quality !== '' && request.quality !== 'auto'
-        ? { image_size: request.quality.toUpperCase() }
+        ? { image_size: imageSize }
         : {},
       response_format: 'b64_json',
     }
@@ -1120,7 +1121,15 @@ async function requestOneImage(
       // Nano Banana OpenAI-compatible gateways accept the standard multipart
       // edit upload, with the family's own aspect_ratio / image_size knobs.
       const form = new FormData()
-      form.append('image', new Blob([primary.bytes], { type: primary.mime }), primary.filename)
+      if (extras.length > 0) {
+        // Nano Banana 3 accepts up to 14 references; OpenAI-compatible
+        // gateways multiplex them with repeated image[] fields.
+        for (const [index, reference] of [primary, ...extras].entries()) {
+          form.append('image[]', new Blob([reference.bytes], { type: reference.mime }), `reference-${index}.${extensionOf(reference.mime)}`)
+        }
+      } else {
+        form.append('image', new Blob([primary.bytes], { type: primary.mime }), primary.filename)
+      }
       form.append('prompt', request.prompt)
       form.append('model', params.model)
       if (params.aspect_ratio !== undefined) form.append('aspect_ratio', params.aspect_ratio)
@@ -1821,7 +1830,7 @@ export function validateEditReferences(request: GenerateRequest, limit: number):
     const bytes = Buffer.byteLength(parsed.base64, 'base64')
     if (bytes > EDIT_REFERENCE_MAX_BYTES) throw new ImageGenError('参考图片超过 10MB 上限', 'edit-image-too-large')
     totalBytes += bytes
-    if (totalBytes > EDIT_REFERENCE_TOTAL_BYTES) throw new ImageGenError('参考图片合计超过 16MB 上限', 'edit-images-too-large')
+    if (totalBytes > EDIT_REFERENCE_TOTAL_BYTES) throw new ImageGenError(`参考图片合计超过 ${Math.round(EDIT_REFERENCE_TOTAL_BYTES / 1024 / 1024)}MB 上限`, 'edit-images-too-large')
   }
 }
 

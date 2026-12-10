@@ -28,16 +28,16 @@ test('history persists lazy references, exact parent image and a shared branch r
   setImageDataRoot(root)
   try {
     await appendHistory(entry)
-    await appendHistory({ ...entry, id: 'second', mode: 'edit', parentId: 'root', parentImageIndex: 1, refs: Array.from({ length: 10 }, () => image) })
+    await appendHistory({ ...entry, id: 'second', mode: 'edit', parentId: 'root', parentImageIndex: 1, refs: Array.from({ length: 14 }, () => image) })
     await appendHistory({ ...entry, id: 'third', mode: 'edit', parentId: 'second', refs: [image] })
     await appendHistory({ ...entry, id: 'branch', mode: 'edit', parentId: 'second', refs: [image] })
     const entries = await listHistory()
     assert.equal(entries[0].threadId, 'root')
     assert.equal(entries[1].threadId, 'root')
     assert.equal(entries[2].parentImageIndex, 1)
-    assert.equal(entries[2].refs.length, 10)
+    assert.equal(entries[2].refs.length, 14)
     assert.ok(!JSON.stringify(entries).includes(png), 'lists carry no bytes')
-    const file = entries[2].refs[9].url.split('/history/image/')[1]
+    const file = entries[2].refs[13].url.split('/history/image/')[1]
     assert.equal((await readHistoryImage(file)).data.toString('base64'), png)
     const index = JSON.parse(await readFile(path.join(root, 'index.json'), 'utf8'))
     assert.ok(!JSON.stringify(index).includes(png), 'index stores filenames only')

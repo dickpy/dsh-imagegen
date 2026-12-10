@@ -12,13 +12,21 @@
  * when the embedded shell blocks storage).
  */
 
-import { ALL_IMAGE_RATIOS } from '../model-catalog.ts'
+import { ALL_IMAGE_RATIOS, describeModel } from '../model-catalog.ts'
 
 /** Aspect-ratio vocabulary, in display order (auto = let the model decide). */
 export const GENERATION_SIZES = ['auto', ...ALL_IMAGE_RATIOS] as const
 
 /** Output-resolution tiers (auto = let the model decide). */
-export const GENERATION_QUALITIES = ['auto', '1k', '2k', '4k'] as const
+export const GENERATION_QUALITIES = ['auto', '1k', '2k', '4k', '8k'] as const
+export type GenerationQuality = typeof GENERATION_QUALITIES[number]
+
+/** Quality choices shared by one run. 8K is only offered when every target
+ *  model documents it; the rest keep the historical 1K/2K/4K options. */
+export function qualityOptionsFor(models: readonly string[]): readonly GenerationQuality[] {
+  const supports8k = models.length > 0 && models.every(model => describeModel(model).qualityTiers.includes('8K'))
+  return GENERATION_QUALITIES.filter(option => option !== '8k' || supports8k)
+}
 
 /** Detail passthrough levels ('' = omit the field). */
 export const GENERATION_DETAILS = ['', 'standard', 'high'] as const
