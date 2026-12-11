@@ -179,7 +179,9 @@ function modelRecordsOf(body: unknown): ModelRecord[] | undefined {
         ? (item as { id: string }).id.trim()
         : item !== null && typeof item === 'object' && typeof (item as { model?: unknown }).model === 'string'
           ? (item as { model: string }).model.trim()
-          : ''
+          : item !== null && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string'
+            ? (item as { name: string }).name.trim().replace(/^models\//, '')
+            : ''
     return id === '' ? [] : [{ ...(typeof item === 'object' && item !== null ? item as Record<string, unknown> : {}), id }]
   })
 }
