@@ -88,6 +88,12 @@ GPT Image 2 及以上版本会按「比例 + 清晰度」发送实际像素尺�
 
 Google Nano Banana 3（`nanobanana3` / `gemini-nano-banana-3`，含中转的 `google/gemini-nano-banana-3` 与 `runware/google-gemini-nano-banana-3`）已适配：支持官方 14 种宽高比、1K/2K/4K/8K 清晰度，以及最多 14 张参考图。8K 只在所选模型支持时显示；参考图受单张 10 MB、合计 30 MB 的限制，网关是否真正接受 14 张或更大的请求体以实际渠道为准。
 
+渠道协议现在有三档，按网关实际能力选择：
+
+- **Gemini 原生**：直连 `<apiUrl>/models/{model}:generateContent`（apiUrl 填 `.../v1beta`，也接受 `.../v1` 自动换成 `/v1beta`），画幅与清晰度写入 `generationConfig.imageConfig.aspectRatio / imageSize`，参考图按 `inlineData` 发送。这是 2K/4K/8K 与 14 张参考图真正生效的路径；8K 请求会获得 600 秒上游超时。
+- **Images API**：按 `aspect_ratio` / `image_size` 与 multipart 参考图发送，适用于实现了 OpenAI Images 接口的 Nano Banana 中转。
+- **Chat Completions**：只透传提示词；插件会为 Gemini 模型附带 `image_config` 画幅作为兜底，但清晰度仍由上游决定，不保证 2K/4K/8K。
+
 图生图参考图支持多选上传、拖放、Ctrl/Cmd+V 和「粘贴图片」按钮；普通多图渠道最多添加 10 张，Nano Banana 3 最多 14 张（单张 ≤10 MB、合计 ≤30 MB），具体上限以所选渠道和模型为准。清空参考图会取消尚未完成的粘贴。「清空提示词」只清除文字，保留参考图与生成参数。
 
 默认图生图仍使用原有协议。若自定义渠道明确支持 [#117](https://github.com/dickpy/dsh-imagegen/issues/117) 的 JSON 接口，可在「生图配置 → 渠道 → 图生图使用 /images/generations（JSON）」开启。此模式只发送一张参考图（`image` 为 data URL），不支持遮罩。非自动尺寸以 `image_size` 发送；默认 `num_inference_steps: 20`、`guidance_scale: 7.5`，可通过「额外请求参数（JSON）」覆盖或置为 `null` 省略。开启「完整请求地址」时须填写该渠道的实际生成端点。
@@ -158,20 +164,20 @@ Google Nano Banana 3（`nanobanana3` / `gemini-nano-banana-3`，含中转的 `go
 
 在「设置 → 生图配置」添加渠道，填写 API 地址与密钥，检测并选择生图模型。可配置多个提供方，并设置默认生图模型和可选的提示词增强聊天模型。
 
-支持 OpenAI 兼容的 Images API / Chat Completions，以及 xAI Grok、Google Nano Banana 3、Seedream、Qwen-Image、GLM-Image、MiniMax、Cloudflare Workers AI（实验，先支持 FLUX.1 schnell 文生图）等预置渠道；也可手动添加兼容模型。
+支持 OpenAI 兼容的 Images API / Chat Completions、Gemini 原生 generateContent，以及 xAI Grok、Google Nano Banana 3、Seedream、Qwen-Image、GLM-Image、MiniMax、Cloudflare Workers AI（实验，先支持 FLUX.1 schnell 文生图）等预置渠道；也可手动添加兼容模型。
 
 <details>
 <summary><b>接口与渠道补充说明</b></summary>
 
-- 通用渠道默认自动判断 Images API 与 Chat Completions；也可在设置中手动指定。
+- 通用渠道默认自动判断 Images API、Chat Completions 与 Gemini 原生（`/chat/completions` 结尾→Chat，`/v1beta` 或 `:generateContent`→Gemini 原生，其余→Images）；也可在设置中手动指定。
 - 检测模型时会同时探测 `<base>/models` 与 `<base>/models?kind=image`：magpie 一类网关只在过滤列表里暴露生图模型（普通列表剥掉了能力元数据），而 OpenAI 兼容网关会忽略该查询参数，因此这是纯增量探测。识别时兼容 `kind`、`supported_endpoint_types` 与嵌套 `modalities.output` 三种能力标记。
 - 「对话模型」不会跨地址复用图像渠道的密钥：填了独立对话地址而没填密钥时，请求不带 `Authorization`，界面会提示「未配置对话 API 密钥」，不会把 A 服务的密钥发给 B 服务。复用渠道时会回显「密钥来自渠道 X」。
 - 只有经设置卡或宿主设置接口写入的改动会实时生效；第三方工具直接改写 profile 的 `cordis.patch.yml` 不会推送给已经实例化的插件（`.volatile()` 字段由宿主设置服务维护）。这种情况下请在设置页再保存一次，或重启 DSH。
 - One-API、New API、LiteLLM 等只暴露 `/chat/completions` 的网关，可填写完整接口地址并选择对应模型。
 - API 密钥保存在 DSH 宿主设置中；未被自动识别的兼容模型可手动添加。
 - 不同服务商的图生图、尺寸与返回格式可能不同，请确认所选模型实际支持的能力。
-- OpenAI 兼容 Images 渠道可在编辑渠道时展开「额外请求参数（JSON）」，应用后保存。例如 `{"resolution":"2K","image_size":null}` 会添加 `resolution`，并省略自动生成的 `image_size`。文生图 JSON 保留布尔值和嵌套对象，图生图 multipart 将非字符串值编码为 JSON 文本。优先级依次为自动参数、渠道参数、显式 Agent 工具参数映射出的同名字段。模型、提示词、图片、遮罩和数量等字段由插件管理。
-- Nano Banana 3 的新特性可按网关支持情况通过「额外请求参数」启用：`{"background":"transparent","mime_type":"image/png"}` 生成透明底 PNG，`{"thinking_level":"high"}` 提高思考强度，`{"tools":[{"type":"google_search"}]}` 开启联网搜索。这些字段会作用于整个渠道，透明底建议单独建一个渠道。图层拆分和对象分割可由提示词触发，网关返回多张图时结果区会全部保留；8K 直放、分层 SVG 和硬蒙版编辑依赖 Gemini 原生 Interactions 字段，当前 OpenAI 兼容中转是否透传以实际网关为准，SVG 可编辑矢量输出也尚未走原生适配。
+- OpenAI 兼容 Images 渠道与 Gemini 原生渠道可在编辑渠道时展开「额外请求参数（JSON）」，应用后保存；Gemini 原生下 `generationConfig` / `imageConfig`（或 `image_config`）会与插件生成的配置合并，其余键写入请求体根，显式画幅/清晰度优先。例如 `{"resolution":"2K","image_size":null}` 会添加 `resolution`，并省略自动生成的 `image_size`。文生图 JSON 保留布尔值和嵌套对象，图生图 multipart 将非字符串值编码为 JSON 文本。优先级依次为自动参数、渠道参数、显式 Agent 工具参数映射出的同名字段。模型、提示词、图片、遮罩和数量等字段由插件管理。
+- 下面这些字段适用于 OpenAI 兼容中转的 Images 请求；Gemini 原生渠道请优先用 `imageConfig` 与提示词控制透明底/思考强度。Nano Banana 3 的新特性可按网关支持情况通过「额外请求参数」启用：`{"background":"transparent","mime_type":"image/png"}` 生成透明底 PNG，`{"thinking_level":"high"}` 提高思考强度，`{"tools":[{"type":"google_search"}]}` 开启联网搜索。这些字段会作用于整个渠道，透明底建议单独建一个渠道。图层拆分和对象分割可由提示词触发，网关返回多张图时结果区会全部保留；8K 直放、分层 SVG 和硬蒙版编辑依赖 Gemini 原生 Interactions 字段，当前 OpenAI 兼容中转是否透传以实际网关为准，SVG 可编辑矢量输出也尚未走原生适配。
 - Seedream 与 SenseNova U 系列支持渠道水印开关，按模型能力发送 `watermark: false`（包括兼容中转渠道），其他模型不发送该扩展字段。SenseNova 还支持「上游自动优化提示词」开关，关闭时发送 `prompt_extend: false`；图生图按官方 JSON `images: [{ image_url }]` 协议发送。
 
 </details>
