@@ -314,6 +314,22 @@ export async function removeHistory(id: string): Promise<HistoryEntry[]> {
   })
 }
 
+/** Remove several entries in one index write (batch delete). */
+export async function removeHistoryMany(ids: readonly string[]): Promise<HistoryEntry[]> {
+  const root = imageDataRoot()
+  const targetIds = new Set(ids.filter(id => typeof id === 'string' && id !== ''))
+  if (targetIds.size === 0) return listHistory()
+  return mutateHistory(async () => {
+    const previous = await readIndex(root)
+    const targets = previous.filter(entry => targetIds.has(entry.id))
+    if (targets.length === 0) return previous.map(toWire)
+    const kept = previous.filter(entry => !targetIds.has(entry.id))
+    await writeIndex(root, kept)
+    for (const target of targets) await removeEntryFiles(root, target)
+    return kept.map(toWire)
+  })
+}
+
 /** Remove every entry (and all image files). */
 export async function clearHistory(): Promise<HistoryEntry[]> {
   const root = imageDataRoot()

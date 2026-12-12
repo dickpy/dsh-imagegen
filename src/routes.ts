@@ -25,7 +25,7 @@ import { PromptConfigError, enhancePrompt, listImageModels, listPromptModels, po
 import { analyzeLayers, MAX_LAYER_IMAGE_BYTES } from './layer-analyzer.ts'
 import { normalizeImageModels } from './image-models.ts'
 import { ImageGenerationRuntime, type ChannelsView } from './generation-runtime.ts'
-import { appendHistory, clearHistory, listHistory, readHistoryImage, removeHistory } from './history-store.ts'
+import { appendHistory, clearHistory, listHistory, readHistoryImage, removeHistory, removeHistoryMany } from './history-store.ts'
 import type { CanvasPresence } from './canvas-presence.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 import { appendGallery, clearGallery, GalleryFolderError, listGallery, listGalleryContents, readGalleryImage, removeGallery, updateGalleryFolders, updateGalleryTags } from './gallery-store.ts'
@@ -138,6 +138,7 @@ export interface ImageGenRoutesDeps {
     list: () => Promise<HistoryEntry[]>
     append: (entry: HistoryEntryInput) => Promise<HistoryEntry[]>
     remove: (id: string) => Promise<HistoryEntry[]>
+    removeMany: (ids: readonly string[]) => Promise<HistoryEntry[]>
     clear: () => Promise<HistoryEntry[]>
     readImage: (file: string) => Promise<{ data: Buffer; mime: string } | undefined>
   }
@@ -598,6 +599,7 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
     list: listHistory,
     append: appendHistory,
     remove: removeHistory,
+    removeMany: removeHistoryMany,
     clear: clearHistory,
     readImage: readHistoryImage,
   }
@@ -1216,6 +1218,17 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       handler: async (req, res) => {
         if (!guard(req, res, 'POST')) return
         const body = await readJsonBody(req)
+        const ids = body !== undefined && Array.isArray(body.ids)
+          ? [...new Set(body.ids.filter((value): value is string => typeof value === 'string' && value !== ''))]
+          : []
+        if (ids.length > 0) {
+          try {
+            writeJson(res, 200, { ok: true, entries: await history.removeMany(ids) })
+          } catch (error) {
+            writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
+          }
+          return
+        }
         const id = body !== undefined && typeof body.id === 'string' ? body.id : ''
         if (id === '') {
           writeJson(res, 200, { ok: false, code: 'bad-request', message: 'history id is required' })

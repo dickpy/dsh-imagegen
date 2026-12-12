@@ -44,6 +44,7 @@ import { CanvasWorkspace } from './CanvasWorkspace.tsx'
 import { ReversePromptWorkspace } from './ReversePromptWorkspace.tsx'
 import { PromptEditorDialog } from './PromptEditorDialog.tsx'
 import { ModelPicker, resolveModelChoice, type ModelPickerValue } from './ModelPicker.tsx'
+import { CompareDrawer } from './CompareDrawer.tsx'
 import { useImageGenLanguageTick } from './use-language.ts'
 import type { DiagnosticEntry, EcommerceRefRole, GeneratedImage, GenerateMode, GenerateRequest, GenerationTask, GenerationTaskStatus, GenerationTaskSummary, HistoryEntry, HistoryImageRef, ProductSetDraft, ProductSetSlot, UpdateInfo } from '../protocol.ts'
 import type { GalleryContents, GalleryFolder, GalleryFolderAction, GalleryPlacement } from '../protocol.ts'
@@ -571,7 +572,8 @@ type PanelWorkspace = 'normal' | 'ecommerce' | 'canvas' | 'reverse'
 
 type GalleryFilter = string
 type ComparisonSession = { taskIds: string[]; prompt: string; comparisonId: string }
-type HistoryGroup = { key: string; entries: HistoryEntry[]; models: string[] }
+type HistoryGroupKind = 'thread' | 'comparison' | 'project' | 'single'
+type HistoryGroup = { key: string; kind: HistoryGroupKind; entries: HistoryEntry[]; models: string[] }
 const HISTORY_PAGE_SIZE = 10
 
 /** One image unit in the ecommerce results canvas: a live queue task or a
@@ -609,9 +611,16 @@ function groupHistoryEntries(entries: HistoryEntry[]): HistoryGroup[] {
   const threadRoots = new Set(entries.flatMap(entry => entry.threadId === undefined ? [] : [entry.threadId]))
   for (const entry of entries) {
     const key = threadRoots.has(entry.id) ? `thread:${entry.id}` : historyGroupKey(entry)
+    const kind: HistoryGroupKind = key.startsWith('thread:')
+      ? 'thread'
+      : key.startsWith('project:')
+        ? 'project'
+        : entry.comparisonId !== undefined
+          ? 'comparison'
+          : 'single'
     const existing = groups.get(key)
     if (existing === undefined) {
-      groups.set(key, { key, entries: [entry], models: modelsOfHistoryEntry(entry) })
+      groups.set(key, { key, kind, entries: [entry], models: modelsOfHistoryEntry(entry) })
     } else {
       existing.entries.push(entry)
       existing.models = [...new Set([...existing.models, ...modelsOfHistoryEntry(entry)])]
@@ -829,6 +838,7 @@ export function ImageGenPanel(props: {
   const [compareEnabled, setCompareEnabled] = useState(initialSettings.compareEnabled)
   /** Compare selections are `${channelId}\0${model}` so duplicate aliases stay distinct. */
   const [compareModels, setCompareModels] = useState<string[]>(initialSettings.compareModels)
+  const [compareDrawerOpen, setCompareDrawerOpen] = useState(false)
   const [modeImages, setModeImages] = useState<Record<GenerateMode, GeneratedImage[]>>({ text: [], edit: [] })
   const images = modeImages[generationMode]
   const setImagesForMode = (mode: GenerateMode, next: GeneratedImage[]): void => { setModeImages(previous => ({ ...previous, [mode]: next })) }
@@ -964,6 +974,10 @@ export function ImageGenPanel(props: {
   const [historyModelFilter, setHistoryModelFilter] = useState('all')
   const [historyRatioFilter, setHistoryRatioFilter] = useState('all')
   const [historyPage, setHistoryPage] = useState(1)
+  const [historySelectMode, setHistorySelectMode] = useState(false)
+  const [selectedHistoryGroups, setSelectedHistoryGroups] = useState<Set<string>>(new Set())
+  const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<Set<string>>(new Set())
+  const seededHistoryExpansion = useRef<Set<string>>(new Set())
   const historyListRef = useRef<HTMLDivElement>(null)
   const goToHistoryPage = (page: number): void => {
     // Only a real page change resets the scroll position. Selecting a row on
@@ -1214,6 +1228,22 @@ export function ImageGenPanel(props: {
   const historyPageStart = (visibleHistoryPage - 1) * HISTORY_PAGE_SIZE
   const visibleHistoryGroups = filteredHistory.slice(historyPageStart, historyPageStart + HISTORY_PAGE_SIZE)
   useEffect(() => {
+    setExpandedHistoryGroups(previous => {
+      const next = new Set([...previous].filter(key => historyGroups.some(group => group.key === key)))
+      for (const group of historyGroups) {
+        if (group.entries.length > 1 && group.entries.length <= 3 && !seededHistoryExpansion.current.has(group.key)) {
+          seededHistoryExpansion.current.add(group.key)
+          next.add(group.key)
+        }
+      }
+      return next
+    })
+    setSelectedHistoryGroups(previous => {
+      const next = new Set([...previous].filter(key => historyGroups.some(group => group.key === key)))
+      return next.size === previous.size ? previous : next
+    })
+  }, [historyGroups])
+  useEffect(() => {
     if (historyPage !== visibleHistoryPage) goToHistoryPage(visibleHistoryPage)
   }, [historyPage, visibleHistoryPage])
 
@@ -1293,7 +1323,7 @@ export function ImageGenPanel(props: {
     const index = filteredHistory.indexOf(group)
     if (index >= 0) goToHistoryPage(Math.floor(index / HISTORY_PAGE_SIZE) + 1)
     if (selected.comparisonId === undefined || selected.comparisonId !== studioRunsRef.current[generationMode]?.id) {
-      void viewHistoryGroup(group.key.startsWith('thread:') ? { key: selected.id, entries: [selected], models: [selected.model] } : group)
+      void viewHistoryGroup(group.key.startsWith('thread:') ? { key: selected.id, kind: 'single', entries: [selected], models: [selected.model] } : group)
     }
   }, [historyReady, historyGroups, filteredHistory, generationMode])
 
@@ -2101,7 +2131,7 @@ export function ImageGenPanel(props: {
   const continueEditing = (image: GeneratedImage, source?: GenerateRequest | HistoryEntry): void => {
     const entry = image.historyId ? history.find(item => item.id === image.historyId) : undefined
     const settings = entry ?? source
-    if (settings) applyHistorySettings({ key: settings.model, entries: [settings as HistoryEntry], models: [settings.model] })
+    if (settings) applyHistorySettings({ key: settings.model, kind: 'single', entries: [settings as HistoryEntry], models: [settings.model] })
     beginResultNavigation('edit')
     pendingHistoryRestores.current.delete('edit')
     setHistoryIdForMode('edit', null)
@@ -2115,10 +2145,10 @@ export function ImageGenPanel(props: {
     openTab('edit')
   }
 
-  /** Remove every persisted row belonging to one comparison group. */
-  const deleteHistoryGroup = async (group: HistoryGroup): Promise<void> => {
-    if (!window.confirm(tt('history.deleteConfirm'))) return
-    const ids = new Set(group.entries.map(entry => entry.id))
+  /** Remove every persisted row belonging to one or more history folders. */
+  const deleteHistoryGroups = async (groups: HistoryGroup[], confirmMessage: string): Promise<void> => {
+    if (groups.length === 0 || !window.confirm(confirmMessage)) return
+    const ids = new Set(groups.flatMap(group => group.entries.map(entry => entry.id)))
     setHistory(previous => previous.filter(entry => !ids.has(entry.id)))
     if (Object.values(historyIds).some(id => id !== null && ids.has(id))) {
       historyViewRequestRef.current += 1
@@ -2126,15 +2156,13 @@ export function ImageGenPanel(props: {
       setHistoryIds(previous => ({ text: previous.text !== null && ids.has(previous.text) ? null : previous.text, edit: previous.edit !== null && ids.has(previous.edit) ? null : previous.edit }))
       setModeImages(previous => ({ text: historyIds.text !== null && ids.has(historyIds.text) ? [] : previous.text, edit: historyIds.edit !== null && ids.has(historyIds.edit) ? [] : previous.edit }))
     }
-    if (ecommerceRestored !== null && group.entries.some(entry => entry.projectId === ecommerceRestored.projectId)) {
+    if (ecommerceRestored !== null && groups.some(group => group.entries.some(entry => entry.projectId === ecommerceRestored.projectId))) {
       setEcommerceRestored(null)
       setEcommerceProjectId(null)
       setEcommerceAnchor(null)
     }
     try {
-      let next = history
-      for (const id of ids) next = await api.historyRemove(id)
-      setHistory(next)
+      setHistory(await api.historyRemoveMany([...ids]))
     } catch (caught) {
       // The host kept (part of) the group: an optimistic removal that stays
       // would silently resurrect it on the next background sync. Refetch the
@@ -2143,6 +2171,42 @@ export function ImageGenPanel(props: {
       setError(errorMessage(caught))
       try { setHistory(await api.historyList()) } catch { /* keep the optimistic removal */ }
     }
+  }
+
+  const deleteHistoryGroup = (group: HistoryGroup): Promise<void> =>
+    deleteHistoryGroups([group], tt('history.deleteConfirm'))
+
+  const deleteSelectedHistoryGroups = async (): Promise<void> => {
+    const groups = historyGroups.filter(group => selectedHistoryGroups.has(group.key))
+    await deleteHistoryGroups(groups, tt('history.deleteManyConfirm', { count: groups.length }))
+    setSelectedHistoryGroups(new Set())
+    setHistorySelectMode(false)
+  }
+
+  const toggleHistoryGroupSelection = (key: string): void => {
+    setSelectedHistoryGroups(previous => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const toggleHistoryGroupExpanded = (key: string): void => {
+    setExpandedHistoryGroups(previous => {
+      const next = new Set(previous)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  const selectVisibleHistoryGroups = (): void => {
+    setSelectedHistoryGroups(previous => new Set([...previous, ...visibleHistoryGroups.map(group => group.key)]))
+  }
+
+  const clearHistorySelection = (): void => {
+    setSelectedHistoryGroups(new Set())
   }
 
   /** Reset the workspace for a fresh image-generation run. */
@@ -2473,6 +2537,21 @@ export function ImageGenPanel(props: {
     : editTargetChoices
   const activeQualities = qualityOptionsFor(qualityTargetChoices.map(upstreamIdForChoice))
   const activeQuality = activeQualities.some(option => option === quality) ? quality : 'auto'
+  const openCompareDrawer = (): void => {
+    setCompareDrawerOpen(true)
+    if (!compareEnabled) {
+      setCompareEnabled(true)
+      if (compareModels.length === 0) {
+        const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)
+        if (choice.model !== '') setCompareModels([modelChoiceKey(choice)])
+      }
+    }
+  }
+  const toggleCompareModel = (key: string): void => {
+    const next = compareModels.includes(key) ? compareModels.filter(value => value !== key) : [...compareModels, key]
+    setCompareModels(next)
+    setCompareEnabled(next.length > 0)
+  }
   const editLimit = editTargetChoices.length > 0 ? Math.min(...editTargetChoices.map(referenceLimitForChoice)) : EDIT_REFERENCE_LIMIT
   editReferenceLimitRef.current = editLimit
   const referencePolicyWarning = tab === 'edit' && editReferences.images.length > editLimit ? tt('edit.modelLimit', { count: editLimit }) : null
@@ -2710,6 +2789,21 @@ export function ImageGenPanel(props: {
             title={tt('stats.title')} disabled={!historyReady} onClick={() => { setStatsOpen(true) }}>
             <ChartColumn size={16} aria-hidden="true" />
           </button>
+          <button
+            type="button"
+            className={css.historyNew}
+            data-history-batch=""
+            aria-pressed={historySelectMode ? 'true' : undefined}
+            aria-label={tt('history.batch')}
+            title={tt('history.batch')}
+            disabled={!historyReady || filteredHistory.length === 0}
+            onClick={() => {
+              setHistorySelectMode(active => !active)
+              if (historySelectMode) clearHistorySelection()
+            }}
+          >
+            <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h4M2.5 8h4M2.5 11.5h4" /><path d="m9 4 1.4 1.4L13 2.8M9 8l1.4 1.4L13 6.8M9 12l1.4 1.4L13 10.8" /></svg>
+          </button>
         </div>
       </header>
 
@@ -2725,6 +2819,15 @@ export function ImageGenPanel(props: {
         </Select>
       </div>
 
+      {historySelectMode ? (
+        <div className={css.historyBulkBar} data-history-bulk-bar="">
+          <span>{tt('history.selectedGroups', { count: selectedHistoryGroups.size })}</span>
+          <button type="button" onClick={selectVisibleHistoryGroups}>{tt('history.selectPage')}</button>
+          <button type="button" disabled={selectedHistoryGroups.size === 0} onClick={clearHistorySelection}>{tt('history.selectNone')}</button>
+          <button type="button" data-danger disabled={selectedHistoryGroups.size === 0} onClick={() => { void deleteSelectedHistoryGroups() }}>{tt('history.deleteSelected')}</button>
+        </div>
+      ) : null}
+
       {historyReadError !== null && <div className={css.historyEmpty} role="status">{tt('history.loadFailed', { error: historyReadError })}</div>}
       {filteredHistory.length === 0 ? (
         historyReadError === null && <div className={css.historyEmpty}>{tt('history.empty')}</div>
@@ -2735,19 +2838,52 @@ export function ImageGenPanel(props: {
             const isComparison = group.models.length > 1
             const isActive = group.entries.some(item => item.id === viewingHistoryId)
             const imageCount = group.entries.reduce((total, item) => total + item.images.length, 0)
+            const hasVersions = group.entries.length > 1
+            const expanded = expandedHistoryGroups.has(group.key)
+            const selected = selectedHistoryGroups.has(group.key)
             return (
               <div
                 key={group.key}
                 className={css.historyItem}
                 data-active={isActive ? '' : undefined}
                 data-comparison={isComparison ? '' : undefined}
+                data-history-group={group.key}
+                data-history-group-kind={group.kind}
+                data-selecting={historySelectMode ? '' : undefined}
+                data-has-versions={hasVersions ? '' : undefined}
               >
+                {historySelectMode ? (
+                  <input
+                    type="checkbox"
+                    className={css.historyCheck}
+                    data-history-group-select={group.key}
+                    checked={selected}
+                    aria-label={tt('history.selectGroup', { prompt: entry.prompt })}
+                    onChange={() => { toggleHistoryGroupSelection(group.key) }}
+                  />
+                ) : null}
+                {hasVersions ? (
+                  <button
+                    type="button"
+                    className={css.historyExpand}
+                    data-history-expand={group.key}
+                    aria-expanded={expanded}
+                    aria-label={tt(expanded ? 'history.collapseGroup' : 'history.expandGroup')}
+                    title={tt(expanded ? 'history.collapseGroup' : 'history.expandGroup')}
+                    onClick={() => { toggleHistoryGroupExpanded(group.key) }}
+                  >
+                    <ChevronRight size={13} className={expanded ? css.historyExpandOpen : undefined} aria-hidden="true" />
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className={css.historyMain}
                   data-dsh-imagegen-history-main=""
                   aria-current={isActive ? 'true' : undefined}
-                  onClick={() => { void viewHistoryGroup(group) }}
+                  onClick={() => {
+                    if (historySelectMode) toggleHistoryGroupSelection(group.key)
+                    else void viewHistoryGroup(group)
+                  }}
                 >
                   {entry.images.length > 0 ? (
                     <img className={css.historyThumb} src={entry.images[0]!.url} alt="" loading="lazy" decoding="async" />
@@ -2755,7 +2891,10 @@ export function ImageGenPanel(props: {
                     <span className={css.historyThumbPlaceholder} />
                   )}
                   <span className={css.historyInfo}>
-                    <span className={css.historyPrompt}>{entry.prompt}</span>
+                    <span className={css.historyPromptRow}>
+                      {hasVersions || imageCount > 1 ? <span className={css.historyFolderIcon} aria-hidden="true"><Folder size={12} /></span> : null}
+                      <span className={css.historyPrompt}>{entry.prompt}</span>
+                    </span>
                     <span className={css.historyMeta}>
                       {isComparison
                         ? tt('compare.title')
@@ -2763,6 +2902,7 @@ export function ImageGenPanel(props: {
                           ? `${tt('ecommerce.short')}${entry.projectName !== undefined && entry.projectName !== '' ? ` · ${entry.projectName}` : ''}`
                           : tt(`mode.${entry.mode === 'edit' ? 'edit' : 'text'}` as const)}
                       {' · '}{isComparison ? group.models.join(' · ') : entry.model}
+                      {hasVersions ? ` · ${group.entries.length} ${tt('history.versions')}` : ''}
                       {' · '}{imageCount} {tt('history.images')}
                     </span>
                     <time className={css.historyTime} data-history-started-at="" dateTime={new Date(Math.min(...group.entries.map(item => item.createdAt))).toISOString()}>
@@ -2770,13 +2910,13 @@ export function ImageGenPanel(props: {
                     </time>
                   </span>
                 </button>
-                {group.key.startsWith('thread:') && <div className={css.historyVersions} data-iteration-versions="">
+                {hasVersions && expanded ? <div className={css.historyVersions} data-iteration-versions="">
                   {[...group.entries].reverse().map((version, index) => <button type="button" key={version.id} data-iteration-version={version.id}
-                    onClick={() => { void viewHistoryGroup({ key: version.id, entries: [version], models: [version.model] }) }}>
+                    onClick={() => { void viewHistoryGroup({ key: version.id, kind: 'single', entries: [version], models: [version.model] }) }}>
                     {tt('iteration.version', { version: index + 1 })}{version.parentId && group.entries.some(item => item.id === version.parentId) ? ` ← ${tt('iteration.version', { version: [...group.entries].reverse().findIndex(item => item.id === version.parentId) + 1 })}` : ''}
                   </button>)}
-                </div>}
-                <span className={css.historyActions}>
+                </div> : null}
+                {historySelectMode ? null : <span className={css.historyActions}>
                   {entry.images.length > 0 ? (
                     <HistoryActionsMenu
                       conversationBusy={conversationBusy}
@@ -2797,7 +2937,7 @@ export function ImageGenPanel(props: {
                   >
                     <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h11" /><path d="M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3" /><path d="M4.3 4.5l.6 8.1a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.1" /><path d="M6.7 7v4M9.3 7v4" /></svg>
                   </button>
-                </span>
+                </span>}
               </div>
             )
           })}
@@ -2834,6 +2974,22 @@ export function ImageGenPanel(props: {
 
   return (
     <div className={css.panel} data-dsh-imagegen-panel data-imagegen-private={privacyMode ? 'true' : undefined}>
+      {compareDrawerOpen ? <CompareDrawer
+        groups={modeGroups}
+        selected={compareModels}
+        enabled={compareEnabled}
+        onToggleEnabled={next => {
+          setCompareEnabled(next)
+          if (next && compareModels.length === 0) {
+            const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)
+            if (choice.model !== '') setCompareModels([modelChoiceKey(choice)])
+          }
+        }}
+        onToggleModel={toggleCompareModel}
+        onSelectAll={keys => { setCompareModels(keys); setCompareEnabled(keys.length > 0) }}
+        onClear={() => { setCompareModels([]); setCompareEnabled(false) }}
+        onClose={() => { setCompareDrawerOpen(false) }}
+      /> : null}
       <header className={css.panelHeader} data-dsh-imagegen-panel-header>
         <span className={css.panelHeading}>
           {onExit !== undefined ? (
@@ -3456,24 +3612,18 @@ export function ImageGenPanel(props: {
               />
             </label> : null}
             {isGeneration ? <div className={css.compareControl}>
-              <label className={css.compareToggle}>
-                <input type="checkbox" checked={compareEnabled} onChange={event => { setCompareEnabled(event.target.checked) }} />
+              <button
+                type="button"
+                className={css.compareTrigger}
+                data-compare-open=""
+                aria-haspopup="dialog"
+                aria-expanded={compareDrawerOpen}
+                onClick={openCompareDrawer}
+              >
+                <SlidersHorizontal size={14} aria-hidden="true" />
                 <span>{tt('compare.enable')}</span>
-              </label>
-              {compareEnabled ? (
-                <div className={css.compareModelChoices} role="group" aria-label={tt('compare.models')}>
-                  {modeGroups.map(group => <div key={group.id || '__default__'} className={css.compareChannelGroup} data-compare-channel={group.id}>
-                    <span className={css.compareChannelName}>{group.name || tt('model.channelPlaceholder')}</span>
-                    {group.models.map(option => {
-                      const key = modelChoiceKey({ channelId: group.id, model: option })
-                      return <label key={key} title={option} data-compare-model={option}>
-                        <input type="checkbox" checked={compareModels.includes(key)} onChange={() => { setCompareModels(previous => previous.includes(key) ? previous.filter(value => value !== key) : [...previous, key]) }} />
-                        <span>{option}</span>
-                      </label>
-                    })}
-                  </div>)}
-                </div>
-              ) : null}
+                {compareEnabled && compareModels.length > 0 ? <span className={css.compareTriggerCount}>{compareModels.length}</span> : null}
+              </button>
             </div> : null}
             {isGeneration ? <StudioActionButton
               variant="primary"

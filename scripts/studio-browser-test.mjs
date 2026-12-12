@@ -68,11 +68,13 @@ try {
   const waitFor = async (fn, message) => { for (let i = 0; i < 120; i++) { if (await fn()) return; await page.waitForTimeout(100) } assert.fail(message) }
   await prompt().fill('text run')
   await page.getByText('多模型对比', { exact: true }).click()
+  await page.locator('[data-compare-drawer]').waitFor()
   const check = (channel, model) => page.locator(`[data-compare-channel="${channel}"] [data-compare-model="${model}"] input`)
   await check('one', 'gpt-image-2').uncheck()
   await check('two', 'gpt-image-2').check()
   await check('one', 'gpt-image-2.5-flare').check()
   await check('one', 'gpt-image-2').check()
+  await page.locator('[data-compare-close]').click()
   await page.getByRole('button', { name: '开始生成', exact: true }).click()
   await waitFor(async () => await slots().count() === 3, 'comparison slots appear immediately')
   const pendingMedia = await slots().first().locator('[data-result-media]').boundingBox()

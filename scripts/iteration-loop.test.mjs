@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { appendHistory, listHistory, readHistoryImage, removeHistory, clearHistory } from '../src/history-store.ts'
+import { appendHistory, listHistory, readHistoryImage, removeHistory, removeHistoryMany, clearHistory } from '../src/history-store.ts'
 import { setImageDataRoot } from '../src/image-storage-path.ts'
 import { registerEditImageCommand, latestSessionImage } from '../src/edit-image-command.ts'
 import { submitAgentImageEdit } from '../src/agent-image-tools.ts'
@@ -80,6 +80,23 @@ test('concurrent history writes retain entries and image files beyond the former
     assert.equal(await readHistoryImage('refs/root-ref-0.png'), undefined)
     assert.equal((await listHistory()).length, 55)
   } finally { setImageDataRoot(undefined); await rm(root, { recursive: true, force: true }) }
+})
+
+test('batch removal deletes several history entries and their files in one write', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'dsh-history-batch-'))
+  setImageDataRoot(root)
+  try {
+    await appendHistory({ ...entry, id: 'batch-a', mode: 'edit', refs: [image] })
+    await appendHistory({ ...entry, id: 'batch-b' })
+    await appendHistory({ ...entry, id: 'batch-c', mode: 'edit', refs: [image] })
+    const remaining = await removeHistoryMany(['batch-a', 'batch-c', 'batch-a'])
+    assert.deepEqual(remaining.map(item => item.id), ['batch-b'])
+    assert.equal(await readHistoryImage('refs/batch-a-ref-0.png'), undefined)
+    assert.equal(await readHistoryImage('refs/batch-c-ref-0.png'), undefined)
+    assert.equal((await listHistory()).length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 test('invalid indexes and failed commits preserve existing history and image files', async () => {

@@ -29,6 +29,8 @@ interface AgentImageRef {
   width: number
   height: number
   name?: string
+  /** Absolute host path when the attachment backend stores a real file. */
+  path?: string
 }
 
 interface AgentTaskResult {
@@ -89,6 +91,7 @@ const imageRefSchema = {
     width: { type: 'integer', required: true },
     height: { type: 'integer', required: true },
     name: { type: 'string' },
+    path: { type: 'string' },
   },
 } as const
 
@@ -323,7 +326,15 @@ function acceptedMediaType(value: string): value is ImageMediaType {
   return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp' || value === 'image/gif'
 }
 
-function projectRef(ref: ImageAttachmentRef): AgentImageRef {
+function hostPathOf(ctx: Context, ref: ImageAttachmentRef): string | undefined {
+  try {
+    return ctx.attachments.imageHostPath?.(ref)
+  } catch {
+    return undefined
+  }
+}
+
+function projectRef(ref: ImageAttachmentRef, path?: string): AgentImageRef {
   return {
     attachment_id: String(ref.attachmentId),
     media_type: ref.mediaType,
@@ -331,6 +342,7 @@ function projectRef(ref: ImageAttachmentRef): AgentImageRef {
     width: ref.width,
     height: ref.height,
     ...ref.name === undefined ? {} : { name: ref.name },
+    ...path === undefined ? {} : { path },
   }
 }
 
@@ -373,6 +385,7 @@ function imagePresentationMeta(value: AgentTaskResult): { images: Array<Record<s
         height: image.height,
       }
       if (image.name !== undefined) ref.name = image.name
+      if (image.path !== undefined) ref.path = image.path
       return ref
     }),
   }
@@ -495,7 +508,7 @@ export function registerAgentImageTools(
     const existing = attachmentRefs.get(task.id)
     if (existing !== undefined) return existing
     const pending = ctx.attachments.saveImages((task.result?.images ?? []).map((image, index) => toSaveImage(image, task.id, index)))
-      .then(refs => refs.map(projectRef))
+      .then(refs => refs.map(ref => projectRef(ref, hostPathOf(ctx, ref))))
     attachmentRefs.set(task.id, pending)
     void pending.catch(() => {
       if (attachmentRefs.get(task.id) === pending) attachmentRefs.delete(task.id)
@@ -670,7 +683,7 @@ export function registerAgentImageTools(
           canvas_id: snapshot.document.id,
           title: snapshot.document.title,
           selected: selected.map(node => canvasNodeSummary(node, new Set(snapshot.selectedIds))),
-          images: images.map(projectRef),
+          images: images.map(ref => projectRef(ref, hostPathOf(ctx, ref))),
           message: images.length === 0
             ? 'The current selection contains no image node. Ask the user to select an image node first.'
             : `Showing ${images.length} selected canvas image(s).`,

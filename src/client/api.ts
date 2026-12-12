@@ -205,6 +205,17 @@ export class ImageGenApi {
     return body.entries
   }
 
+  /** Remove several history entries in one request. */
+  async historyRemoveMany(ids: readonly string[]): Promise<HistoryEntry[]> {
+    const response = await fetch(HISTORY_API.remove, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    })
+    const body = await readEnvelope<{ ok: true; entries: HistoryEntry[] }>(response)
+    return body.entries
+  }
+
   /** Clear the entire history. */
   async historyClear(): Promise<HistoryEntry[]> {
     const response = await fetch(HISTORY_API.clear, { method: 'POST' })

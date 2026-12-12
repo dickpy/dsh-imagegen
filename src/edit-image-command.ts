@@ -107,7 +107,18 @@ export function registerEditImageCommand(
             source: { kind: 'plugin', plugin: '@dickpy/dsh-imagegen' },
           }), { surfaceOp: 'append' })
           if (pendingImage !== undefined) pendingImages?.consume(String(invocation.agent.id), pendingImage)
-          return { kind: 'success', text: '图片编辑已完成并加入当前对话，可继续使用 /edit_image 修改。' }
+          const paths = refs.flatMap(ref => {
+            try {
+              const path = ctx.attachments.imageHostPath?.(ref)
+              return path === undefined ? [] : [path]
+            } catch {
+              return []
+            }
+          })
+          return {
+            kind: 'success',
+            text: `图片编辑已完成并加入当前对话，可继续使用 /edit_image 修改。${paths.length === 0 ? '' : `\n${paths.map(path => `- ${path}`).join('\n')}`}`,
+          }
         }
         return { kind: 'error', text: task.error ?? `图片编辑${task.status === 'cancelled' ? '已取消' : '失败'}。` }
       } catch (error) {

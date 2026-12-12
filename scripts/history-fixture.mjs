@@ -113,8 +113,10 @@ export async function startHistoryFixture({ routes = [] } = {}) {
     if (req.url.endsWith('/tasks/submit')) { requests.push(body); return json(res, { ok: true, task: { ...task, request: body } }) }
     if (req.url.endsWith('/history/list')) return json(res, { ok: true, entries })
     if (req.url.endsWith('/history/remove')) {
-      const index = entries.findIndex(entry => entry.id === body.id)
-      if (index >= 0) entries.splice(index, 1)
+      const ids = new Set(Array.isArray(body.ids) ? body.ids : [body.id])
+      for (let index = entries.length - 1; index >= 0; index -= 1) {
+        if (ids.has(entries[index].id)) entries.splice(index, 1)
+      }
       return json(res, { ok: true, entries })
     }
     if (req.url.endsWith('/update/check')) return json(res, { ok: true, update: { currentVersion: '1.17.0', latestVersion: '1.17.0', updateAvailable: false } })
