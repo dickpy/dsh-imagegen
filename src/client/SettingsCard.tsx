@@ -1944,6 +1944,7 @@ function ChannelEditor(props: {
               <option value="auto">{t('channels.protocolAuto')}</option>
               <option value="images">{t('channels.protocolImages')}</option>
               <option value="chat-completions">{t('channels.protocolChat')}</option>
+              <option value="gemini">{t('channels.protocolGemini')}</option>
             </Select>
           </div>
         </div>

@@ -146,6 +146,14 @@ function finalizeResult(result: GenerateResult, request: GenerateRequest): Gener
 
 /** Total budget for the upstream generation call (image models are slow). */
 const UPSTREAM_TIMEOUT_MS = 240_000
+/** 8K generation is materially slower than the standard tiers; real gateways
+ *  routinely need more than the 240 s budget for a single 8K render. */
+const UPSTREAM_8K_TIMEOUT_MS = 600_000
+
+/** Per-request timeout: 8K gets a longer budget, everything else the default. */
+function upstreamTimeoutMs(request: GenerateRequest): number {
+  return request.quality.toLowerCase() === '8k' ? UPSTREAM_8K_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS
+}
 
 /** Budget for downloading one result image URL. */
 const IMAGE_FETCH_TIMEOUT_MS = 60_000
@@ -1197,7 +1205,7 @@ async function requestOneImage(
   if (extraBody !== undefined) applyImageExtraBody(payloadBody, extraBody, request, params.model, jsonEdit)
   const body = payloadBody instanceof FormData ? payloadBody : JSON.stringify(payloadBody)
 
-  const budget = requestSignal(signal, UPSTREAM_TIMEOUT_MS)
+  const budget = requestSignal(signal, upstreamTimeoutMs(request))
   try {
     let response: Response
     // Seedream has no /images/edits endpoint: both modes hit generations.
@@ -1220,7 +1228,7 @@ async function requestOneImage(
       // without opening diagnostics.
       const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(
@@ -1240,7 +1248,7 @@ async function requestOneImage(
       payload = JSON.parse(responseText)
     } catch (error) {
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
@@ -1340,7 +1348,7 @@ async function requestOneCloudflareImage(
   body: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<GeneratedImage[]> {
-  const budget = requestSignal(signal, UPSTREAM_TIMEOUT_MS)
+  const budget = requestSignal(signal, upstreamTimeoutMs(request))
   try {
     let response: Response
     const context = attemptContext(upstream, request, 'generate', requestUrl, 'POST', JSON.stringify(body), Date.now())
@@ -1357,7 +1365,7 @@ async function requestOneCloudflareImage(
     } catch (error) {
       const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(
@@ -1484,7 +1492,7 @@ async function generateQwenImage(
     },
   }
 
-  const budget = requestSignal(options.signal, UPSTREAM_TIMEOUT_MS)
+  const budget = requestSignal(options.signal, upstreamTimeoutMs(request))
   try {
     let response: Response
     const requestUrl = `${baseUrl}/services/aigc/multimodal-generation/generation`
@@ -1502,7 +1510,7 @@ async function generateQwenImage(
     } catch (error) {
       const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : options.signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(
@@ -1520,7 +1528,7 @@ async function generateQwenImage(
       payload = JSON.parse(responseText)
     } catch (error) {
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : options.signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
@@ -1617,7 +1625,7 @@ async function generateMiniMaxImage(
     body.subject_reference = [{ type: 'character', image_file: request.image }]
   }
 
-  const budget = requestSignal(options.signal, UPSTREAM_TIMEOUT_MS)
+  const budget = requestSignal(options.signal, upstreamTimeoutMs(request))
   try {
     let response: Response
     const requestUrl = `${baseUrl}/image_generation`
@@ -1635,7 +1643,7 @@ async function generateMiniMaxImage(
     } catch (error) {
       const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : options.signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(
@@ -1652,7 +1660,7 @@ async function generateMiniMaxImage(
       payload = JSON.parse(responseText)
     } catch (error) {
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : options.signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
@@ -1713,6 +1721,13 @@ function chatEndpointUrl(upstream: UpstreamConfig, baseUrl: string): string {
   return `${baseUrl}/chat/completions`
 }
 
+/** The clarity tier a Gemini image request should ask for. Only Nano Banana 3
+ *  documents 8K; older Gemini image models cap at 4K. */
+function geminiImageSize(model: string, quality: string): string {
+  const tier = quality.toUpperCase()
+  return tier === '8K' && !isNanoBanana3(model) ? '4K' : tier
+}
+
 /** One chat-protocol image request; image count is satisfied by parallel calls. */
 async function requestOneChatImage(
   upstream: UpstreamConfig,
@@ -1728,14 +1743,25 @@ async function requestOneChatImage(
           .map(url => ({ type: 'image_url', image_url: { url } })),
       ]
     : request.prompt
-  const budget = requestSignal(signal, UPSTREAM_TIMEOUT_MS)
+  const budget = requestSignal(signal, upstreamTimeoutMs(request))
   try {
     let response: Response
     const requestUrl = chatEndpointUrl(upstream, baseUrl)
+    // Gemini image models on OpenAI-compatible chat relays still read the
+    // native image_config block: dacall's Gemini group rejects the Images API
+    // but honours image_config.aspect_ratio on /chat/completions. Send only
+    // what the panel actually asked for; auto keeps the historical body.
+    const chatModel = wireModel(request)
+    const chatImageConfig: Record<string, string> = {}
+    if (modelFamily(chatModel) === 'nanobanana') {
+      if (request.size !== '' && request.size !== 'auto') chatImageConfig.aspect_ratio = request.size
+      if (request.quality !== '' && request.quality !== 'auto') chatImageConfig.image_size = geminiImageSize(chatModel, request.quality)
+    }
     const requestBody = JSON.stringify({
-      model: wireModel(request),
+      model: chatModel,
       messages: [{ role: 'user', content }],
       stream: false,
+      ...Object.keys(chatImageConfig).length === 0 ? {} : { image_config: chatImageConfig },
     })
     const context = attemptContext(upstream, request, 'chat', requestUrl, 'POST', requestBody, Date.now())
     try {
@@ -1752,7 +1778,7 @@ async function requestOneChatImage(
     } catch (error) {
       const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(
@@ -1770,7 +1796,7 @@ async function requestOneChatImage(
       payload = JSON.parse(responseText)
     } catch (error) {
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
         : signal?.aborted === true
           ? new ImageGenError('任务已取消', 'cancelled')
           : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
@@ -1814,6 +1840,194 @@ async function generateChatCompletionImages(
   return fanOutResult(settled, count)
 }
 
+/** Narrow an unknown JSON value to a plain record. */
+function geminiRecordOf(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+}
+
+/** Resolve the native Gemini generateContent endpoint for a channel base URL.
+ *  Accepts /v1beta roots, /v1 roots (normalized to /v1beta), bare hosts, a
+ *  .../models root, or a full `:generateContent` URL when apiUrlFull is on. */
+function geminiEndpointUrl(upstream: UpstreamConfig, baseUrl: string, model: string): string {
+  if (upstream.apiUrlFull === true) return baseUrl
+  if (/:generateContent\/?$/i.test(baseUrl)) return baseUrl
+  const suffix = `/models/${model.split('/').map(segment => encodeURIComponent(segment)).join('/')}:generateContent`
+  let url: URL
+  try {
+    url = new URL(baseUrl)
+  } catch {
+    return `${baseUrl.replace(/\/+$/, '')}${suffix}`
+  }
+  let path = url.pathname.replace(/\/+$/, '')
+  if (path === '' || path === '/') path = '/v1beta'
+  else if (/\/v1$/.test(path)) path = `${path.slice(0, -3)}/v1beta`
+  if (/\/models$/.test(path)) path = path.slice(0, -'/models'.length)
+  url.pathname = `${path}${suffix}`
+  url.search = ''
+  url.hash = ''
+  return url.toString()
+}
+
+/** The parts array shared by native text-to-image and editing requests. */
+function geminiRequestParts(request: GenerateRequest): Array<Record<string, unknown>> {
+  const parts: Array<Record<string, unknown>> = [{ text: request.prompt }]
+  if (request.mode !== 'edit') return parts
+  if (typeof request.image !== 'string' || request.image === '') {
+    throw new ImageGenError('图生图需要上传参考图片', 'edit-image-missing')
+  }
+  for (const reference of [request.image, ...(request.images ?? [])]) {
+    if (typeof reference !== 'string' || reference === '') continue
+    const parsed = parseDataUrl(reference)
+    if (parsed === undefined) throw new ImageGenError('参考图片格式无效', 'edit-image-invalid')
+    parts.push({ inlineData: { mimeType: parsed.mime, data: parsed.base64 } })
+  }
+  return parts
+}
+
+/** The first candidate's content parts from a Gemini generateContent reply. */
+function geminiResponseParts(payload: Record<string, unknown>): Array<Record<string, unknown>> {
+  const candidates = Array.isArray(payload.candidates) ? payload.candidates : []
+  const candidate = candidates.map(geminiRecordOf).find(value => value !== undefined)
+  const content = geminiRecordOf(candidate?.content)
+  const parts = content?.parts
+  if (!Array.isArray(parts)) return []
+  return parts.map(geminiRecordOf).filter((part): part is Record<string, unknown> => part !== undefined)
+}
+
+/** One inline image part (camelCase and snake_case variants both occur). */
+function geminiImageItem(part: Record<string, unknown>): { b64: string; mime: string } | undefined {
+  const inline = geminiRecordOf(part.inlineData) ?? geminiRecordOf(part.inline_data)
+  if (inline === undefined) return undefined
+  const data = inline.data
+  if (typeof data !== 'string' || data === '') return undefined
+  const mime = typeof inline.mimeType === 'string'
+    ? inline.mimeType
+    : typeof inline.mime_type === 'string' ? inline.mime_type : 'image/png'
+  return { b64: data, mime }
+}
+
+/** Explain an image-less Gemini reply: refusal text, block reason or finish reason. */
+function geminiFailureText(payload: Record<string, unknown>, parts: Array<Record<string, unknown>>): string {
+  const feedback = geminiRecordOf(payload.promptFeedback)
+  const blockReason = typeof feedback?.blockReason === 'string' ? feedback.blockReason : ''
+  const candidates = Array.isArray(payload.candidates) ? payload.candidates : []
+  const finishReason = typeof geminiRecordOf(candidates[0])?.finishReason === 'string' ? String(geminiRecordOf(candidates[0])?.finishReason) : ''
+  const text = parts.map(part => typeof part.text === 'string' ? part.text : '').join(' ').trim()
+  const reason = blockReason !== '' ? `拦截原因：${blockReason}` : finishReason !== '' ? `结束原因：${finishReason}` : ''
+  return [text, reason].filter(value => value !== '').join(' · ').slice(0, 1200)
+}
+
+/** One native Gemini generateContent image request. */
+async function requestOneGeminiImage(
+  upstream: UpstreamConfig,
+  baseUrl: string,
+  request: GenerateRequest,
+  signal?: AbortSignal,
+): Promise<GeneratedImage[]> {
+  const model = wireModel(request)
+  const parts = geminiRequestParts(request)
+  const generationConfig: Record<string, unknown> = { responseModalities: ['TEXT', 'IMAGE'] }
+  const imageConfig: Record<string, unknown> = {}
+  // Channel extras stay available, but explicit tool values win afterwards.
+  const extra = upstream.extraBody
+  const extraGeneration = geminiRecordOf(extra?.generationConfig)
+  if (extraGeneration !== undefined) Object.assign(generationConfig, extraGeneration)
+  const extraImageConfig = geminiRecordOf(extra?.imageConfig) ?? geminiRecordOf(extra?.image_config)
+  if (extraImageConfig !== undefined) Object.assign(imageConfig, extraImageConfig)
+  if (request.size !== '' && request.size !== 'auto') imageConfig.aspectRatio = request.size
+  if (request.quality !== '' && request.quality !== 'auto') imageConfig.imageSize = geminiImageSize(model, request.quality)
+  if (Object.keys(imageConfig).length > 0) generationConfig.imageConfig = imageConfig
+  const body: Record<string, unknown> = { contents: [{ role: 'user', parts }] }
+  if (extra !== undefined) {
+    for (const [key, value] of Object.entries(extra)) {
+      if (['contents', 'generationConfig', 'imageConfig', 'image_config'].includes(key)) continue
+      body[key] = value
+    }
+  }
+  body.generationConfig = generationConfig
+  const requestUrl = geminiEndpointUrl(upstream, baseUrl, model)
+  const requestBody = JSON.stringify(body)
+  const budget = requestSignal(signal, upstreamTimeoutMs(request))
+  try {
+    const context = attemptContext(upstream, request, 'generate', requestUrl, 'POST', requestBody, Date.now())
+    let response: Response
+    try {
+      response = await fetch(requestUrl, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${upstream.apiKey.trim()}`,
+          'content-type': 'application/json',
+          accept: 'application/json',
+        },
+        body: requestBody,
+        signal: budget.signal,
+      })
+    } catch (error) {
+      const network = networkErrorFields(error)
+      const failure = isBudgetTimeout(error)
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
+        : signal?.aborted === true
+          ? new ImageGenError('任务已取消', 'cancelled')
+          : new ImageGenError(
+            `无法连接上游接口：${network.detail}${network.errorCode === undefined ? '' : ` [${network.errorCode}]`} · 请求地址 ${displayUrl(requestUrl)}`,
+            'upstream-unreachable',
+          )
+      recordFailure(context, failure)
+      throw failure
+    }
+
+    let payload: unknown
+    const responseText = await readResponseText(response)
+    try {
+      payload = JSON.parse(responseText)
+    } catch (error) {
+      const failure = isBudgetTimeout(error)
+        ? new ImageGenError(`上游接口响应超时（${Math.round(upstreamTimeoutMs(request) / 1000)} 秒）`, 'upstream-timeout')
+        : signal?.aborted === true
+          ? new ImageGenError('任务已取消', 'cancelled')
+          : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid', response.status)
+      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+      throw failure
+    }
+    if (!response.ok || payload === null || typeof payload !== 'object') {
+      const failure = new ImageGenError(
+        `${upstreamMessage(payload, response.status)}（HTTP ${response.status} · ${displayUrl(requestUrl)}）`,
+        'upstream-rejected',
+        response.status,
+      )
+      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+      throw failure
+    }
+
+    const record = payload as Record<string, unknown>
+    const responseParts = geminiResponseParts(record)
+    const images = responseParts.map(geminiImageItem).filter((item): item is GeneratedImage => item !== undefined)
+    if (images.length === 0) {
+      const detail = geminiFailureText(record, responseParts)
+      const failure = new ImageGenError(detail === '' ? 'Gemini 响应中没有可用的图片结果' : detail, 'upstream-empty')
+      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+      throw failure
+    }
+    return images
+  } finally {
+    budget.dispose()
+  }
+}
+
+/** Run N parallel native Gemini image calls and flatten the result. */
+async function generateGeminiImages(
+  upstream: UpstreamConfig,
+  baseUrl: string,
+  request: GenerateRequest,
+  signal?: AbortSignal,
+): Promise<GenerateResult> {
+  const count = effectiveCount(request)
+  const settled = await Promise.allSettled(
+    Array.from({ length: count }, () => withTransientRetry(() => requestOneGeminiImage(upstream, baseUrl, request, signal), signal)),
+  )
+  return fanOutResult(settled, count)
+}
+
 /** Check references before any attempt, including native adapters and Agent calls. */
 export function validateEditReferences(request: GenerateRequest, limit: number): void {
   if (typeof request.image !== 'string' || request.image === '') {
@@ -1847,12 +2061,19 @@ export async function generateImage(upstream: UpstreamConfig, request: GenerateR
   if (upstream.apiKey.trim() === '') throw new ImageGenError('api_key 未配置：请先在「设置 → 生图配置」中填写', 'config-missing')
   const protocol = resolveChannelProtocol(baseUrl, upstream.protocol)
   const jsonEdit = request.mode === 'edit' && usesJsonGenerationEdits(upstream)
-  if (request.mask !== undefined && (request.mode !== 'edit' || jsonEdit || protocol === 'chat-completions' || ['grok', 'nanobanana', 'seedream', 'sensenova', 'qwen', 'minimax', 'zhipu', 'cloudflare'].includes(modelFamily(wireModel(request))))) {
+  if (request.mask !== undefined && (request.mode !== 'edit' || jsonEdit || protocol === 'chat-completions' || protocol === 'gemini' || ['grok', 'nanobanana', 'seedream', 'sensenova', 'qwen', 'minimax', 'zhipu', 'cloudflare'].includes(modelFamily(wireModel(request))))) {
     throw new ImageGenError('当前模型或渠道协议不支持原生遮罩，请选择支持 images/edits 遮罩的 GPT Image 等 API 模型', 'mask-unsupported')
   }
   if (request.mode === 'edit') validateEditReferences(request, upstreamEditReferenceLimit(wireModel(request), upstream))
   if (protocol === 'chat-completions') {
     return finalizeResult(await generateChatCompletionImages(upstream, baseUrl, request, options.signal), request)
+  }
+  // Google Gemini native generateContent: aspect ratio and clarity are real
+  // request fields here (generationConfig.imageConfig), and edits are inline
+  // image parts — the only path that can reach 2K/4K/8K through Gemini relays
+  // without an OpenAI-compatible Images endpoint.
+  if (protocol === 'gemini') {
+    return finalizeResult(await generateGeminiImages(upstream, baseUrl, request, options.signal), request)
   }
   if (!jsonEdit && (upstream.preset === 'cloudflare-workers-ai' || modelFamily(wireModel(request)) === 'cloudflare')) {
     return finalizeResult(await generateCloudflareImage(baseUrl, upstream, request, options), request)

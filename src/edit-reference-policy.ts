@@ -1,4 +1,4 @@
-import { describeModel, isNanoBanana3 } from './model-catalog.ts'
+import { describeModel, familyIdOf, isNanoBanana3 } from './model-catalog.ts'
 import { resolveChannelProtocol, type ChannelConfig } from './protocol.ts'
 
 export const EDIT_REFERENCE_LIMIT = 10
@@ -20,13 +20,22 @@ export function usesJsonGenerationEdits(channel: EditChannel = {}): boolean {
 }
 
 export function channelModelSupportsEdit(model: string, channel: EditChannel = {}): boolean {
-  return usesJsonGenerationEdits(channel) || describeModel(model).supportsEdit
+  return usesJsonGenerationEdits(channel)
+    || resolveChannelProtocol(channel.apiUrl ?? '', channel.protocol) === 'gemini'
+    || describeModel(model).supportsEdit
 }
 
 /** Adapter limits, not a promise that every compatible upstream accepts ten. */
 export function upstreamEditReferenceLimit(model: string, channel: EditChannel = {}): number {
   if (channel.auth === 'subscription') return SUBSCRIPTION_EDIT_REFERENCE_LIMIT
-  if (resolveChannelProtocol(channel.apiUrl ?? '', channel.protocol) === 'chat-completions') return EDIT_REFERENCE_LIMIT
+  const protocol = resolveChannelProtocol(channel.apiUrl ?? '', channel.protocol)
+  if (protocol === 'chat-completions') return EDIT_REFERENCE_LIMIT
+  if (protocol === 'gemini') {
+    // Gemini 3 image models (Nano Banana 3, gemini-3-pro-image, ...) take 14
+    // references natively; older Gemini image models document three.
+    const id = familyIdOf(model)
+    return isNanoBanana3(model) || /^gemini-3(?:\.\d+)?-(?:pro|flash)(?:-lite)?-image(?:[-_.]|$)/.test(id) ? 14 : 3
+  }
   if (usesJsonGenerationEdits(channel)) return 1 // #117 defines one string-valued image, not an array.
   if (channel.preset === 'cloudflare-workers-ai') return 1
   const { family } = describeModel(model)

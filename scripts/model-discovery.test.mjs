@@ -70,6 +70,29 @@ test('a strict gateway rejecting the kind filter still lists from the plain endp
   assert.deepEqual(await listImageModels({ apiUrl: 'http://gateway.test/v1', apiKey: 'fixture' }), ['gpt-image-2'])
 })
 
+test('Gemini native /v1beta models parse name ids and keep only image models', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(String(url))
+    return Response.json({
+      models: [
+        { name: 'models/gemini-nano-banana-3', displayName: 'Nano Banana 3', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-3-pro-image', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+      ],
+    })
+  })
+  assert.deepEqual(
+    await listImageModels({ apiUrl: 'https://api.dacall.ai/v1beta', apiKey: 'fixture' }),
+    ['gemini-3-pro-image', 'gemini-nano-banana-3'],
+  )
+  assert.deepEqual(calls, [
+    'https://api.dacall.ai/v1beta/models',
+    'https://api.dacall.ai/v1beta/models?kind=image',
+  ])
+})
+
 test('kind, supported_endpoint_types and nested modalities mark image models', async t => {
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     data: [

@@ -27,7 +27,7 @@ export const SUBSCRIPTION_PROVIDERS = ['chatgpt-sub', 'grok-sub', 'google-sub', 
 export type SubscriptionProvider = typeof SUBSCRIPTION_PROVIDERS[number]
 
 /** Transport protocol a channel uses to reach its gateway. */
-export type ChannelProtocol = 'images' | 'chat-completions'
+export type ChannelProtocol = 'images' | 'chat-completions' | 'gemini'
 
 /** Stored preference: auto keeps old channels on images unless the URL is explicit. */
 export type ChannelProtocolPreference = 'auto' | ChannelProtocol
@@ -43,15 +43,29 @@ export function isChatCompletionsUrl(value: string): boolean {
   }
 }
 
+/** Whether an endpoint URL names Google's native Gemini generateContent route
+ *  (an exact `:generateContent` URL, or a /v1beta API root). */
+export function isGeminiGenerateContentUrl(value: string): boolean {
+  const trimmed = value.trim()
+  if (trimmed === '') return false
+  const match = (url: URL): boolean => /:generateContent\/?$/.test(url.pathname) || /\/v1beta(?:\/|$)/.test(url.pathname)
+  try {
+    return match(new URL(trimmed))
+  } catch {
+    return /:generateContent\/?$|\/v1beta(?:\/|$)/.test(trimmed.split(/[?#]/, 1)[0] ?? '')
+  }
+}
+
 /** Whether a stored value is one of the accepted protocol preferences. */
 export function isChannelProtocolPreference(value: unknown): value is ChannelProtocolPreference {
-  return value === 'auto' || value === 'images' || value === 'chat-completions'
+  return value === 'auto' || value === 'images' || value === 'chat-completions' || value === 'gemini'
 }
 
 /** Resolve a channel preference without changing legacy behavior by default. */
 export function resolveChannelProtocol(apiUrl: string, preference: ChannelProtocolPreference | undefined = 'auto'): ChannelProtocol {
-  if (preference === 'images' || preference === 'chat-completions') return preference
-  return isChatCompletionsUrl(apiUrl) ? 'chat-completions' : 'images'
+  if (preference === 'images' || preference === 'chat-completions' || preference === 'gemini') return preference
+  if (isChatCompletionsUrl(apiUrl)) return 'chat-completions'
+  return isGeminiGenerateContentUrl(apiUrl) ? 'gemini' : 'images'
 }
 
 /** Subscription channels with a fixed image model. */
@@ -1212,7 +1226,7 @@ export interface ChannelConfig {
   promptExtend?: boolean
   /** Additional fields for this channel's OpenAI-compatible Images requests. */
   extraBody?: import('./image-extra-body.ts').ImageExtraBody
-  /** Request protocol; 'auto' infers chat-completions from an exact chat URL. */
+  /** Request protocol; 'auto' infers chat-completions / Gemini from the URL shape. */
   protocol?: ChannelProtocolPreference
   /** Authentication source; absent means the legacy API-key path. */
   auth?: 'api-key' | 'subscription'
