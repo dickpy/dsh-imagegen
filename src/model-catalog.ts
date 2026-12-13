@@ -174,6 +174,30 @@ export function isNanoBanana3(model: string): boolean {
   return /^(?:(?:google-)?gemini-)?nano-?banana-?3(?:\.\d+)?(?:[-_.]|$)/.test(familyIdOf(model))
 }
 
+/**
+ * Highest native `imageSize` tier one Gemini image model accepts.
+ *
+ * Upstream facts (Gemini image generation docs): 2.5 Flash Image and the 3.1
+ * Flash Lite image model output 1K only; the 3 Pro / 3.1 Flash / Nano Banana
+ * 2.x family accepts up to 4K; only Nano Banana 3 documents 8K. Request
+ * shaping clamps to this cap instead of letting the gateway reject the call.
+ */
+export function geminiImageSizeCap(model: string): '1K' | '4K' | '8K' {
+  const id = familyIdOf(model)
+  if (isNanoBanana3(id)) return '8K'
+  if (/^gemini-2\.5-flash-image(?:[-_.]|$)/.test(id) || /(?:^|-)lite(?:-|$)/.test(id)) return '1K'
+  return '4K'
+}
+
+/** Quality tiers a Gemini image model documents, highest first. */
+function geminiQualityTiers(model: string): string[] {
+  switch (geminiImageSizeCap(model)) {
+    case '1K': return ['1K']
+    case '8K': return ['1K', '2K', '4K', '8K']
+    default: return ['1K', '2K', '4K']
+  }
+}
+
 /** The panel's base choices plus the ratios exposed by the resolved Nano model. */
 export function imageRatiosFor(model: string): readonly string[] {
   if (modelFamily(model) !== 'nanobanana') return BASE_IMAGE_RATIOS
@@ -198,9 +222,8 @@ function describeFamily(model: string): FamilyDescription {
     return {
       family: 'nanobanana',
       ...ENTRIES.nanobanana,
-      ...isNanoBanana3(id)
-        ? { label: 'Nano Banana 3', labelZh: 'Nano Banana 3', qualityTiers: ['1K', '2K', '4K', '8K'] }
-        : {},
+      qualityTiers: geminiQualityTiers(id),
+      ...isNanoBanana3(id) ? { label: 'Nano Banana 3', labelZh: 'Nano Banana 3' } : {},
     }
   }
   if (/^(?:doubao-)?seedream/i.test(id)) return { family: 'seedream', ...ENTRIES.seedream }

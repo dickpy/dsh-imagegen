@@ -10,7 +10,7 @@ export interface PromptModelConfig {
 }
 
 /** Why a channel cannot back a chat request (absent when it can). */
-export type PromptChannelIssue = 'missing' | 'subscription' | 'full-url'
+export type PromptChannelIssue = 'missing' | 'subscription' | 'full-url' | 'gemini'
 
 /** Where the chat request's credential came from. */
 export type PromptKeySource = 'draft' | 'custom' | 'channel' | 'none'
@@ -80,10 +80,21 @@ function endpoint(base: string, suffix: string): string {
   return `${base.replace(/\/+$/, '')}${suffix}`
 }
 
-function headers(apiKey: string): HeadersInit {
+function headers(apiKey: string, apiUrl = ''): HeadersInit {
+  const key = apiKey.trim()
+  let host = ''
+  try {
+    host = new URL(apiUrl).hostname.toLowerCase()
+  } catch {
+    host = ''
+  }
   return {
     'content-type': 'application/json',
-    ...apiKey.trim() === '' ? {} : { authorization: `Bearer ${apiKey.trim()}` },
+    ...key === ''
+      ? {}
+      : host === 'generativelanguage.googleapis.com'
+        ? { 'x-goog-api-key': key }
+        : { authorization: `Bearer ${key}` },
   }
 }
 
@@ -173,15 +184,16 @@ function modelRecordsOf(body: unknown): ModelRecord[] | undefined {
           : undefined
   if (candidate === undefined) return undefined
   return candidate.flatMap(item => {
-    const id = typeof item === 'string'
+    const id = (typeof item === 'string'
       ? item.trim()
       : item !== null && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
         ? (item as { id: string }).id.trim()
         : item !== null && typeof item === 'object' && typeof (item as { model?: unknown }).model === 'string'
           ? (item as { model: string }).model.trim()
           : item !== null && typeof item === 'object' && typeof (item as { name?: unknown }).name === 'string'
-            ? (item as { name: string }).name.trim().replace(/^models\//, '')
+            ? (item as { name: string }).name.trim()
             : ''
+    ).replace(/^models\//, '')
     return id === '' ? [] : [{ ...(typeof item === 'object' && item !== null ? item as Record<string, unknown> : {}), id }]
   })
 }
@@ -193,7 +205,7 @@ interface ModelListAttempt {
 }
 
 async function fetchModelRecords(url: string, apiKey: string): Promise<ModelListAttempt> {
-  const response = await fetch(url, { headers: headers(apiKey) })
+  const response = await fetch(url, { headers: headers(apiKey, url) })
   const text = await response.text().catch(() => '')
   let body: unknown
   try {
@@ -395,7 +407,7 @@ export async function chatComplete(config: PromptModelConfig, options: ChatOptio
   }
   const response = await fetch(endpoint(config.apiUrl, '/chat/completions'), {
     method: 'POST',
-    headers: headers(config.apiKey),
+    headers: headers(config.apiKey, config.apiUrl),
     body: JSON.stringify({
       model: config.model.trim(),
       temperature: options.temperature ?? 0.4,

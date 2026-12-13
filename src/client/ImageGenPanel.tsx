@@ -8,10 +8,10 @@
  * a platform module) so the studio matches the dsh shell look by construction.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { GenerationLoading } from './GenerationLoading'
 import { GenerationDurationBadge } from './GenerationDurationBadge.tsx'
-import { channelModelSupportsEdit } from '../edit-reference-policy.ts'
+import { channelModelSupportsEdit, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
 import { pickImageMetadata } from '../image-metadata.ts'
 import { StudioResults, ImageResultMeta } from './StudioResults.tsx'
 import { ImageActionMenu, type ImageMenuAction, type ImageMenuGroup } from './ImageActionMenu.tsx'
@@ -24,6 +24,7 @@ import { StudioActionButton } from './StudioActionButton.tsx'
 import { Button, Pill } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionSelection } from './session-selection.ts'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ImageGenApi } from './api.ts'
 import { ImageGenApiError } from './api.ts'
@@ -317,18 +318,10 @@ async function prepareConversationImage(image: GeneratedImage, index: number): P
 }
 
 /** Follow the native session selection while the image panel stays mounted. */
-function useCurrentSessionId(sessions: ISessions | undefined): SessionId | undefined {
-  const [sessionId, setSessionId] = useState<SessionId | undefined>(() => sessions?.list.getSnapshot().current)
-  useEffect(() => {
-    if (sessions === undefined) {
-      setSessionId(undefined)
-      return
-    }
-    const sync = (): void => { setSessionId(sessions.list.getSnapshot().current) }
-    sync()
-    return sessions.list.subscribe(sync)
-  }, [sessions])
-  return sessionId
+function useCurrentSessionId(selection: SessionSelection | undefined): SessionId | undefined {
+  const subscribe = useCallback((listener: () => void) => selection?.subscribe(listener) ?? (() => {}), [selection])
+  const getSnapshot = useCallback(() => selection?.current(), [selection])
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
 /** Find the host mounted in the shell's left navigation region. */
@@ -664,6 +657,8 @@ export function ImageGenPanel(props: {
   scope: ImageGenScope
   sessions?: ISessions
   conversation?: ConversationService
+  /** Current-conversation selection and navigation shim. */
+  selection?: SessionSelection
   /** The panel is visible; inactive panels keep state but defer optional work. */
   active?: boolean
   /**
@@ -674,7 +669,7 @@ export function ImageGenPanel(props: {
    */
   onExit?: () => void
 }) {
-  const { api, scope, sessions, conversation, active = true, onExit } = props
+  const { api, scope, sessions, conversation, selection, active = true, onExit } = props
   const config = useConfig(scope)
   // The plugin language follows the DSH interface (bridged from ctx.locale);
   // this tick re-renders the tree so every tt() switches live — the template
@@ -747,6 +742,11 @@ export function ImageGenPanel(props: {
   const channelReady = (channelId: string): boolean => (config?.channels ?? []).length > 0
     ? connectedChannelIds.has(channelId)
     : enabled && configured && apiKeySet
+  /** Per-channel reference budget: Gemini native accepts 14 on NB2.x/NB3. */
+  const referenceLimitFor = useCallback((channelId: string, model: string): number => {
+    const channel = (config?.channels ?? []).find(item => item.id === channelId)
+    return channel === undefined ? EDIT_REFERENCE_LIMIT : upstreamEditReferenceLimit(model, channel)
+  }, [config])
   const reusablePromptChannelIds = new Set(
     (config?.channels ?? [])
       .filter(channel => channel.auth !== 'subscription'
@@ -911,6 +911,7 @@ export function ImageGenPanel(props: {
   const conversationAttachment = useConversationImageAttachment({
     sessions,
     conversation,
+    selection,
     prompt,
     prepareImage: prepareConversationImage,
     attachImage: (sessionId, dataUrl, name) => api.attachConversationImage(sessionId, dataUrl, name),
@@ -1066,7 +1067,7 @@ export function ImageGenPanel(props: {
   const liveBoardRef = useRef<HTMLDivElement>(null)
   /** One wheel gesture should advance one history record, not several. */
   const historyWheelAt = useRef(0)
-  const currentSessionId = useCurrentSessionId(sessions)
+  const currentSessionId = useCurrentSessionId(selection)
   const sidebarHistoryHost = useSidebarHistoryHost()
   const editModelGroups: ImageModelGroup[] = modelGroups.map(group => {
     const channel = config?.channels?.find(candidate => candidate.id === group.id)
@@ -3668,6 +3669,7 @@ export function ImageGenPanel(props: {
               defaultChannelId={defaultChannelId}
               connected={connected}
               connectedChannelIds={connectedChannelIds}
+              referenceLimitFor={referenceLimitFor}
               promptReady={promptReady}
               history={history}
               gallery={gallery}

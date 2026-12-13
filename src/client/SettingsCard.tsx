@@ -681,6 +681,7 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
   const promptChannelUsable = (channel: ChannelDraft): boolean => channel.auth !== 'subscription'
     && channel.apiUrlFull !== true
     && channel.apiUrl.trim() !== ''
+    && resolveChannelProtocol(channel.apiUrl, channel.protocol) !== 'gemini'
   const promptChannels = state.channels.channels
   const selectedPromptChannelId = state.promptChannelId.text.trim()
   const autoPromptChannel = promptChannels.find(promptChannelUsable)
@@ -694,9 +695,14 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
     ...promptChannels.map(channel => {
       const name = channel.name.trim() || channel.id
       if (promptChannelUsable(channel)) return { value: channel.id, label: `${name} · ${channelHost(channel.apiUrl)}` }
+      const reason = channel.auth === 'subscription'
+        ? t('settings.promptChannelSubscription')
+        : resolveChannelProtocol(channel.apiUrl, channel.protocol) === 'gemini'
+          ? t('settings.promptChannelGemini')
+          : t('settings.promptChannelFullUrl')
       return {
         value: channel.id,
-        label: `${name} · ${channel.auth === 'subscription' ? t('settings.promptChannelSubscription') : t('settings.promptChannelFullUrl')}`,
+        label: `${name} · ${reason}`,
         disabled: true,
       }
     }),

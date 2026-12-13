@@ -8,7 +8,7 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '1.26.1'
+export const PLUGIN_VERSION = '1.27.0'
 
 /** Same-origin route family, with profile-controlled host-authenticated remote access. */
 export const SETTINGS_API = {
@@ -44,15 +44,23 @@ export function isChatCompletionsUrl(value: string): boolean {
 }
 
 /** Whether an endpoint URL names Google's native Gemini generateContent route
- *  (an exact `:generateContent` URL, or a /v1beta API root). */
+ *  (an exact `:generateContent` URL, or a /v1beta API root). The OpenAI
+ *  compatibility layer (`/v1beta/openai/...`) stays on Images or Chat because
+ *  it speaks the OpenAI wire protocol, not generateContent. */
 export function isGeminiGenerateContentUrl(value: string): boolean {
   const trimmed = value.trim()
   if (trimmed === '') return false
-  const match = (url: URL): boolean => /:generateContent\/?$/.test(url.pathname) || /\/v1beta(?:\/|$)/.test(url.pathname)
+  const matchPath = (pathname: string): boolean => {
+    const path = pathname.replace(/\/+$/, '')
+    if (/:generateContent$/.test(path)) return true
+    // Exactly the API root or its model collection; deeper native paths are
+    // not channel roots, and /v1beta/openai is the OpenAI-compatible layer.
+    return /\/v1beta$/.test(path) || /\/v1beta\/models$/.test(path)
+  }
   try {
-    return match(new URL(trimmed))
+    return matchPath(new URL(trimmed).pathname)
   } catch {
-    return /:generateContent\/?$|\/v1beta(?:\/|$)/.test(trimmed.split(/[?#]/, 1)[0] ?? '')
+    return matchPath(trimmed.split(/[?#]/, 1)[0] ?? '')
   }
 }
 

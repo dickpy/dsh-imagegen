@@ -72,11 +72,12 @@ test('a strict gateway rejecting the kind filter still lists from the plain endp
 
 test('Gemini native /v1beta models parse name ids and keep only image models', async t => {
   const calls = []
-  t.mock.method(globalThis, 'fetch', async url => {
-    calls.push(String(url))
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url: String(url), headers: init?.headers ?? {} })
     return Response.json({
       models: [
         { name: 'models/gemini-nano-banana-3', displayName: 'Nano Banana 3', supportedGenerationMethods: ['generateContent'] },
+        { id: 'models/gemini-3.1-flash-image', supportedGenerationMethods: ['generateContent'] },
         { name: 'models/gemini-3-pro-image', supportedGenerationMethods: ['generateContent'] },
         { name: 'models/gemini-2.5-flash', supportedGenerationMethods: ['generateContent'] },
         { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
@@ -85,12 +86,26 @@ test('Gemini native /v1beta models parse name ids and keep only image models', a
   })
   assert.deepEqual(
     await listImageModels({ apiUrl: 'https://api.dacall.ai/v1beta', apiKey: 'fixture' }),
-    ['gemini-3-pro-image', 'gemini-nano-banana-3'],
+    ['gemini-3-pro-image', 'gemini-3.1-flash-image', 'gemini-nano-banana-3'],
   )
   assert.deepEqual(calls, [
-    'https://api.dacall.ai/v1beta/models',
-    'https://api.dacall.ai/v1beta/models?kind=image',
+    { url: 'https://api.dacall.ai/v1beta/models', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' } },
+    { url: 'https://api.dacall.ai/v1beta/models?kind=image', headers: { 'content-type': 'application/json', authorization: 'Bearer fixture' } },
   ])
+})
+
+test('Gemini native official model discovery uses x-goog-api-key', async t => {
+  let headers
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    headers = init?.headers
+    return Response.json({ models: [{ name: 'models/gemini-nano-banana-3' }] })
+  })
+  assert.deepEqual(
+    await listImageModels({ apiUrl: 'https://generativelanguage.googleapis.com/v1beta', apiKey: 'official-key' }),
+    ['gemini-nano-banana-3'],
+  )
+  assert.equal(headers['x-goog-api-key'], 'official-key')
+  assert.equal(headers.authorization, undefined)
 })
 
 test('kind, supported_endpoint_types and nested modalities mark image models', async t => {

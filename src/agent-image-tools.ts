@@ -179,10 +179,15 @@ const AGENT_GENERATION_TIMEOUT_MS = 300_000
 /** 8K renders take minutes at the provider; leave transfer time on top of the
  *  engine's 600 s request budget. */
 const AGENT_GENERATION_8K_TIMEOUT_MS = 660_000
+/** 4K gets its own wait budget above the engine's 360 s request budget. */
+const AGENT_GENERATION_4K_TIMEOUT_MS = 420_000
 
 /** Resolve the wait budget for one Agent generation call. */
 function generationWaitTimeout(quality: string | undefined): number {
-  return quality === '8k' ? AGENT_GENERATION_8K_TIMEOUT_MS : AGENT_GENERATION_TIMEOUT_MS
+  const tier = (quality ?? '').trim().toLowerCase()
+  if (tier === '8k') return AGENT_GENERATION_8K_TIMEOUT_MS
+  if (tier === '4k') return AGENT_GENERATION_4K_TIMEOUT_MS
+  return AGENT_GENERATION_TIMEOUT_MS
 }
 
 /** Subscription login and token refresh are checked by the runtime when the task runs. */

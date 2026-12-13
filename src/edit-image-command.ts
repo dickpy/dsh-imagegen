@@ -104,7 +104,7 @@ export function registerEditImageCommand(
           if (refs.length === 0) return { kind: 'error', text: '编辑未返回图片，请重试。' }
           invocation.agent.session.append('user/message', createUserMessage({
             content: [{ type: 'text', text: `图片编辑结果：${prompt}` }, ...refs.map(attachment => ({ type: 'image' as const, attachment }))],
-            source: { kind: 'plugin', plugin: '@dickpy/dsh-imagegen' },
+            source: { kind: 'plugin:dsh-imagegen' },
           }), { surfaceOp: 'append' })
           if (pendingImage !== undefined) pendingImages?.consume(String(invocation.agent.id), pendingImage)
           const paths = refs.flatMap(ref => {

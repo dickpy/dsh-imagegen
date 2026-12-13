@@ -11,7 +11,7 @@
 import { isChatCompletionsUrl, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
 import { detectImageMime } from './image-format.ts'
 import { imageDimensions } from './image-dimensions.ts'
-import { describeModel, familyIdOf, isNanoBanana3, modelFamily, promptCharLimit } from './model-catalog.ts'
+import { describeModel, familyIdOf, geminiImageSizeCap, isNanoBanana3, modelFamily, promptCharLimit } from './model-catalog.ts'
 import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, upstreamEditReferenceLimit, usesJsonGenerationEdits } from './edit-reference-policy.ts'
 import { validImageExtraBody, type ImageExtraBody } from './image-extra-body.ts'
 import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
@@ -149,10 +149,15 @@ const UPSTREAM_TIMEOUT_MS = 240_000
 /** 8K generation is materially slower than the standard tiers; real gateways
  *  routinely need more than the 240 s budget for a single 8K render. */
 const UPSTREAM_8K_TIMEOUT_MS = 600_000
+/** 4K renders also run past the standard budget on native Gemini gateways. */
+const UPSTREAM_4K_TIMEOUT_MS = 360_000
 
-/** Per-request timeout: 8K gets a longer budget, everything else the default. */
+/** Per-request timeout: 8K/4K get longer budgets, everything else the default. */
 function upstreamTimeoutMs(request: GenerateRequest): number {
-  return request.quality.toLowerCase() === '8k' ? UPSTREAM_8K_TIMEOUT_MS : UPSTREAM_TIMEOUT_MS
+  const quality = request.quality.trim().toLowerCase()
+  if (quality === '8k') return UPSTREAM_8K_TIMEOUT_MS
+  if (quality === '4k') return UPSTREAM_4K_TIMEOUT_MS
+  return UPSTREAM_TIMEOUT_MS
 }
 
 /** Budget for downloading one result image URL. */
@@ -1721,11 +1726,35 @@ function chatEndpointUrl(upstream: UpstreamConfig, baseUrl: string): string {
   return `${baseUrl}/chat/completions`
 }
 
-/** The clarity tier a Gemini image request should ask for. Only Nano Banana 3
- *  documents 8K; older Gemini image models cap at 4K. */
+/** The clarity tier a Gemini image request should ask for, clamped to what the
+ *  target model documents (2.5/Lite 1K, 3.x and Nano Banana 2.x 4K, Nano Banana 3 8K). */
 function geminiImageSize(model: string, quality: string): string {
-  const tier = quality.toUpperCase()
-  return tier === '8K' && !isNanoBanana3(model) ? '4K' : tier
+  const tier = quality.trim().toUpperCase()
+  const rank: Record<string, number> = { '1K': 1, '2K': 2, '4K': 3, '8K': 4 }
+  if (rank[tier] === undefined) return tier
+  const cap = geminiImageSizeCap(model)
+  return rank[tier] > rank[cap]! ? cap : tier
+}
+
+/**
+ * Auth header for a Gemini-native request.
+ *
+ * Google's own AI Studio endpoint accepts the API key only through
+ * `x-goog-api-key`; third-party relays and compatible gateways expect a
+ * Bearer token. The host decides, so a key is never sent to the wrong place.
+ */
+function geminiAuthHeaders(apiUrl: string, apiKey: string): Record<string, string> {
+  const key = apiKey.trim()
+  if (key === '') return {}
+  let host = ''
+  try {
+    host = new URL(apiUrl).hostname.toLowerCase()
+  } catch {
+    return { authorization: `Bearer ${key}` }
+  }
+  return host === 'generativelanguage.googleapis.com'
+    ? { 'x-goog-api-key': key }
+    : { authorization: `Bearer ${key}` }
 }
 
 /** One chat-protocol image request; image count is satisfied by parallel calls. */
@@ -1851,7 +1880,8 @@ function geminiRecordOf(value: unknown): Record<string, unknown> | undefined {
 function geminiEndpointUrl(upstream: UpstreamConfig, baseUrl: string, model: string): string {
   if (upstream.apiUrlFull === true) return baseUrl
   if (/:generateContent\/?$/i.test(baseUrl)) return baseUrl
-  const suffix = `/models/${model.split('/').map(segment => encodeURIComponent(segment)).join('/')}:generateContent`
+  const catalogModel = model.trim().replace(/^models\//, '')
+  const suffix = `/models/${catalogModel.split('/').map(segment => encodeURIComponent(segment)).join('/')}:generateContent`
   let url: URL
   try {
     url = new URL(baseUrl)
@@ -1931,7 +1961,14 @@ async function requestOneGeminiImage(
   // Channel extras stay available, but explicit tool values win afterwards.
   const extra = upstream.extraBody
   const extraGeneration = geminiRecordOf(extra?.generationConfig)
-  if (extraGeneration !== undefined) Object.assign(generationConfig, extraGeneration)
+  if (extraGeneration !== undefined) {
+    // Deep-merge the nested image block: a request-level size/quality must only
+    // replace its own field, not every sibling the channel configured.
+    const { imageConfig: nestedImageConfig, ...generationRest } = extraGeneration
+    Object.assign(generationConfig, generationRest)
+    const nested = geminiRecordOf(nestedImageConfig)
+    if (nested !== undefined) Object.assign(imageConfig, nested)
+  }
   const extraImageConfig = geminiRecordOf(extra?.imageConfig) ?? geminiRecordOf(extra?.image_config)
   if (extraImageConfig !== undefined) Object.assign(imageConfig, extraImageConfig)
   if (request.size !== '' && request.size !== 'auto') imageConfig.aspectRatio = request.size
@@ -1955,7 +1992,7 @@ async function requestOneGeminiImage(
       response = await fetch(requestUrl, {
         method: 'POST',
         headers: {
-          authorization: `Bearer ${upstream.apiKey.trim()}`,
+          ...geminiAuthHeaders(requestUrl, upstream.apiKey),
           'content-type': 'application/json',
           accept: 'application/json',
         },

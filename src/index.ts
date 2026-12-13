@@ -25,7 +25,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 // packages at runtime, and this deployment does not resolve them at
 // type-check time either.
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import { IMAGEGEN_SETTINGS_NAMESPACE, isChannelProtocolPreference, isSubscriptionProvider, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillConfigView, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type ChannelConfig, type ModelMapping } from './protocol.ts'
+import { IMAGEGEN_SETTINGS_NAMESPACE, isChannelProtocolPreference, isSubscriptionProvider, resolveChannelProtocol, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillConfigView, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type ChannelConfig, type ModelMapping } from './protocol.ts'
 import { makeRoutes, type SettingsSeam } from './routes.ts'
 import type { RemoteAccessConnection } from './remote-access.ts'
 import { SubscriptionManager } from './subscription/manager.ts'
@@ -700,6 +700,9 @@ function isReusablePromptChannel(channel: RuntimeChannel): boolean {
   return channel.auth !== 'subscription'
     && channel.apiUrlFull !== true
     && channel.apiUrl.trim() !== ''
+    // Gemini-native channels speak generateContent, not chat/completions;
+    // they cannot back prompt enhancement until that path is implemented.
+    && resolveChannelProtocol(channel.apiUrl, channel.protocol) !== 'gemini'
 }
 
 /**
@@ -732,6 +735,7 @@ export function resolvePromptEndpoint(value: EffectiveConfig, override?: PromptE
     if (requested === undefined) return { apiUrl: '', apiKey: '', model, origin: 'none', keySource: 'none', issue: 'missing' }
     if (requested.auth === 'subscription') return { apiUrl: '', apiKey: '', model, origin: 'none', keySource: 'none', channelId: requested.id, channelName: requested.name, issue: 'subscription' }
     if (requested.apiUrlFull === true) return { apiUrl: '', apiKey: '', model, origin: 'none', keySource: 'none', channelId: requested.id, channelName: requested.name, issue: 'full-url' }
+    if (resolveChannelProtocol(requested.apiUrl, requested.protocol) === 'gemini') return { apiUrl: '', apiKey: '', model, origin: 'none', keySource: 'none', channelId: requested.id, channelName: requested.name, issue: 'gemini' }
     if (!isReusablePromptChannel(requested)) return { apiUrl: '', apiKey: '', model, origin: 'none', keySource: 'none', channelId: requested.id, channelName: requested.name, issue: 'missing' }
     return { apiUrl: requested.apiUrl, apiKey: requested.apiKey, model, origin: 'channel', keySource: 'channel', channelId: requested.id, channelName: requested.name }
   }

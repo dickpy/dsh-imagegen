@@ -32,9 +32,12 @@ export function upstreamEditReferenceLimit(model: string, channel: EditChannel =
   if (protocol === 'chat-completions') return EDIT_REFERENCE_LIMIT
   if (protocol === 'gemini') {
     // Gemini 3 image models (Nano Banana 3, gemini-3-pro-image, ...) take 14
-    // references natively; older Gemini image models document three.
+    // references natively, and the Nano Banana 2.x aliases do as well; older
+    // Gemini image models document three.
     const id = familyIdOf(model)
-    return isNanoBanana3(model) || /^gemini-3(?:\.\d+)?-(?:pro|flash)(?:-lite)?-image(?:[-_.]|$)/.test(id) ? 14 : 3
+    return isNanoBanana3(model)
+      || /^(?:(?:google-)?gemini-)?nano-?banana-?2(?:\.\d+)?(?:[-_.]|$)/.test(id)
+      || /^gemini-3(?:\.\d+)?-(?:pro|flash)(?:-lite)?-image(?:[-_.]|$)/.test(id) ? 14 : 3
   }
   if (usesJsonGenerationEdits(channel)) return 1 // #117 defines one string-valued image, not an array.
   if (channel.preset === 'cloudflare-workers-ai') return 1

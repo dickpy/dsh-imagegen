@@ -90,7 +90,7 @@ Google Nano Banana 3（`nanobanana3` / `gemini-nano-banana-3`，含中转的 `go
 
 渠道协议现在有三档，按网关实际能力选择：
 
-- **Gemini 原生**：直连 `<apiUrl>/models/{model}:generateContent`（apiUrl 填 `.../v1beta`，也接受 `.../v1` 自动换成 `/v1beta`），画幅与清晰度写入 `generationConfig.imageConfig.aspectRatio / imageSize`，参考图按 `inlineData` 发送。这是 2K/4K/8K 与 14 张参考图真正生效的路径；8K 请求会获得 600 秒上游超时。
+- **Gemini 原生**：直连 `<apiUrl>/models/{model}:generateContent`（apiUrl 填 `.../v1beta`，也接受 `.../v1` 自动换成 `/v1beta`），画幅与清晰度写入 `generationConfig.imageConfig.aspectRatio / imageSize`，参考图按 `inlineData` 发送。清晰度按模型能力收敛：2.5 Flash Image 与 3.1 Flash Lite 只支持 1K，3 Pro / 3.1 Flash / Nano Banana 2.x 支持到 4K，只有 Nano Banana 3 支持 8K；Nano Banana 2.x/3.x 支持 14 张参考图。4K/8K 请求分别获得 360/600 秒上游超时。官方 `generativelanguage.googleapis.com` 使用 `x-goog-api-key`，中转网关使用 Bearer。
 - **Images API**：按 `aspect_ratio` / `image_size` 与 multipart 参考图发送，适用于实现了 OpenAI Images 接口的 Nano Banana 中转。
 - **Chat Completions**：只透传提示词；插件会为 Gemini 模型附带 `image_config` 画幅作为兜底，但清晰度仍由上游决定，不保证 2K/4K/8K。
 
@@ -171,15 +171,15 @@ Google Nano Banana 3（`nanobanana3` / `gemini-nano-banana-3`，含中转的 `go
 <details>
 <summary><b>接口与渠道补充说明</b></summary>
 
-- 通用渠道默认自动判断 Images API、Chat Completions 与 Gemini 原生（`/chat/completions` 结尾→Chat，`/v1beta` 或 `:generateContent`→Gemini 原生，其余→Images）；也可在设置中手动指定。
+- 通用渠道默认自动判断 Images API、Chat Completions 与 Gemini 原生（`/chat/completions` 结尾→Chat；`/v1beta`、`/v1beta/models` 或 `:generateContent`→Gemini 原生；`/v1beta/openai` 等 OpenAI 兼容子路径仍走 Images/Chat；其余→Images）；也可在设置中手动指定。
 - 检测模型时会同时探测 `<base>/models` 与 `<base>/models?kind=image`：magpie 一类网关只在过滤列表里暴露生图模型（普通列表剥掉了能力元数据），而 OpenAI 兼容网关会忽略该查询参数，因此这是纯增量探测。识别时兼容 `kind`、`supported_endpoint_types` 与嵌套 `modalities.output` 三种能力标记。
 - 「对话模型」不会跨地址复用图像渠道的密钥：填了独立对话地址而没填密钥时，请求不带 `Authorization`，界面会提示「未配置对话 API 密钥」，不会把 A 服务的密钥发给 B 服务。复用渠道时会回显「密钥来自渠道 X」。
 - 只有经设置卡或宿主设置接口写入的改动会实时生效；第三方工具直接改写 profile 的 `cordis.patch.yml` 不会推送给已经实例化的插件（`.volatile()` 字段由宿主设置服务维护）。这种情况下请在设置页再保存一次，或重启 DSH。
 - One-API、New API、LiteLLM 等只暴露 `/chat/completions` 的网关，可填写完整接口地址并选择对应模型。
 - API 密钥保存在 DSH 宿主设置中；未被自动识别的兼容模型可手动添加。
 - 不同服务商的图生图、尺寸与返回格式可能不同，请确认所选模型实际支持的能力。
-- OpenAI 兼容 Images 渠道与 Gemini 原生渠道可在编辑渠道时展开「额外请求参数（JSON）」，应用后保存；Gemini 原生下 `generationConfig` / `imageConfig`（或 `image_config`）会与插件生成的配置合并，其余键写入请求体根，显式画幅/清晰度优先。例如 `{"resolution":"2K","image_size":null}` 会添加 `resolution`，并省略自动生成的 `image_size`。文生图 JSON 保留布尔值和嵌套对象，图生图 multipart 将非字符串值编码为 JSON 文本。优先级依次为自动参数、渠道参数、显式 Agent 工具参数映射出的同名字段。模型、提示词、图片、遮罩和数量等字段由插件管理。
-- 下面这些字段适用于 OpenAI 兼容中转的 Images 请求；Gemini 原生渠道请优先用 `imageConfig` 与提示词控制透明底/思考强度。Nano Banana 3 的新特性可按网关支持情况通过「额外请求参数」启用：`{"background":"transparent","mime_type":"image/png"}` 生成透明底 PNG，`{"thinking_level":"high"}` 提高思考强度，`{"tools":[{"type":"google_search"}]}` 开启联网搜索。这些字段会作用于整个渠道，透明底建议单独建一个渠道。图层拆分和对象分割可由提示词触发，网关返回多张图时结果区会全部保留；8K 直放、分层 SVG 和硬蒙版编辑依赖 Gemini 原生 Interactions 字段，当前 OpenAI 兼容中转是否透传以实际网关为准，SVG 可编辑矢量输出也尚未走原生适配。
+- OpenAI 兼容 Images 渠道与 Gemini 原生渠道可在编辑渠道时展开「额外请求参数（JSON）」，应用后保存；Gemini 原生下 `generationConfig`（含嵌套 `imageConfig`）/ `imageConfig`（或 `image_config`）会与插件生成的配置逐层合并，其余键写入请求体根，显式画幅/清晰度只覆盖同名字段。例如 `{"generationConfig":{"imageConfig":{"aspectRatio":"21:9","personGeneration":"ALLOW_ADULT"}}}` 加显式 16:9 后仍保留 `personGeneration`。文生图 JSON 保留布尔值和嵌套对象，图生图 multipart 将非字符串值编码为 JSON 文本。优先级依次为自动参数、渠道参数、显式 Agent 工具参数映射出的同名字段。模型、提示词、图片、遮罩和数量等字段由插件管理。
+- 下面这些字段适用于 OpenAI 兼容中转的 Images 请求；Gemini 原生渠道请优先用 `imageConfig` 与提示词控制透明底/思考强度。Nano Banana 3 的新特性可按网关支持情况通过「额外请求参数」启用：`{"background":"transparent","mime_type":"image/png"}` 生成透明底 PNG，`{"thinking_level":"high"}` 提高思考强度，`{"tools":[{"type":"google_search"}]}` 开启联网搜索。这些字段会作用于整个渠道，透明底建议单独建一个渠道。图层拆分和对象分割可由提示词触发，网关返回多张图时结果区会全部保留；8K 直放已走 Gemini 原生 `generateContent`（仅 Nano Banana 3），分层 SVG 与硬蒙版编辑仍以实际网关能力为准，SVG 可编辑矢量输出尚未走原生适配。
 - Seedream 与 SenseNova U 系列支持渠道水印开关，按模型能力发送 `watermark: false`（包括兼容中转渠道），其他模型不发送该扩展字段。SenseNova 还支持「上游自动优化提示词」开关，关闭时发送 `prompt_extend: false`；图生图按官方 JSON `images: [{ image_url }]` 协议发送。
 
 </details>
