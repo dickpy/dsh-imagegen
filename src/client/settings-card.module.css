@@ -401,6 +401,16 @@
 .addModel:hover:not(:disabled) { color: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); }
 .addModel:disabled { opacity: 0.45; cursor: default; }
 
+.extraBodyPresets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
+}
+
 .manualModelRow {
   display: flex;
   gap: 8px;

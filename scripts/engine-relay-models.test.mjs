@@ -3,6 +3,8 @@ import test from 'node:test'
 import { generateImage } from '../src/engine.ts'
 import { clearDiagnostics, listDiagnostics } from '../src/diagnostics-store.ts'
 import { describeModel, imageRatiosFor, isLikelyImageModelId } from '../src/model-catalog.ts'
+import { DEFAULT_IMAGE_MODELS } from '../src/image-models.ts'
+import { EDIT_REFERENCE_TOTAL_BYTES, MAX_EDIT_REFERENCES } from '../src/edit-reference-policy.ts'
 
 const relay = { apiUrl: 'https://relay.example/v1', apiKey: 'test-key' }
 const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=='
@@ -47,6 +49,62 @@ test('relay names, aliases and pinned variants select a family without changing 
     assert.equal(calls.at(-1).body.model, id)
     assert.equal(calls.at(-1).body[field], value)
   }
+})
+
+test('Nano Banana 3 aliases expose 14 ratios, 8K and keep the wire model ID', async t => {
+  const calls = capture(t)
+  const ids = [
+    'nanobanana3',
+    'nano-banana-3',
+    'gemini-nano-banana-3',
+    'google/gemini-nano-banana-3',
+    'runware/google-gemini-nano-banana-3',
+    'google-gemini-nano-banana-3-preview',
+  ]
+  for (const id of ids) {
+    const entry = describeModel(id)
+    assert.equal(entry.family, 'nanobanana', id)
+    assert.equal(entry.label, 'Nano Banana 3', id)
+    assert.deepEqual(entry.qualityTiers, ['1K', '2K', '4K', '8K'], id)
+    assert.equal(imageRatiosFor(id).length, 14, id)
+    assert.ok(imageRatiosFor(id).includes('8:1'), id)
+    for (const [size, quality] of [['8:1', '8k'], ['4:5', '4k'], ['21:9', '2k']]) {
+      await generateImage(relay, { ...request, upstream: id, size, quality })
+      assert.deepEqual(calls.at(-1).body, {
+        model: id, prompt: request.prompt, aspect_ratio: size, image_size: quality.toUpperCase(), response_format: 'b64_json',
+      })
+    }
+  }
+  // Older Nano Banana models cap the new tier at the highest tier they document.
+  await generateImage(relay, { ...request, upstream: 'nanobanana2', quality: '8k' })
+  assert.equal(calls.at(-1).body.image_size, '4K')
+  assert.ok(DEFAULT_IMAGE_MODELS.includes('nanobanana3'))
+})
+
+test('Nano Banana 3 edits order up to 14 references and reject a fifteenth', async t => {
+  const calls = capture(t)
+  const refs = Array.from({ length: 14 }, () => image)
+  await generateImage(relay, {
+    ...request, upstream: 'google/gemini-nano-banana-3', mode: 'edit', image: refs[0], images: refs.slice(1), size: '4:5', quality: '8k',
+  })
+  const { url, body } = calls.at(-1)
+  assert.equal(url, 'https://relay.example/v1/images/edits')
+  assert.equal(body.getAll('image[]').length, 14)
+  assert.deepEqual(body.getAll('image[]').map(file => file.name).slice(0, 2), ['reference-0.png', 'reference-1.png'])
+  assert.equal(body.get('aspect_ratio'), '4:5')
+  assert.equal(body.get('image_size'), '8K')
+  await assert.rejects(generateImage(relay, {
+    ...request, upstream: 'google/gemini-nano-banana-3', mode: 'edit', image: refs[0], images: [...refs.slice(1), image],
+  }), { code: 'edit-too-many-references' })
+  await assert.rejects(generateImage(relay, {
+    ...request, upstream: 'nanobanana2', mode: 'edit', image: refs[0], images: [image],
+  }), { code: 'edit-too-many-references' })
+  assert.equal(calls.length, 1, 'over-limit references never reach the provider')
+})
+
+test('edit references allow a 30 MiB total and up to 14 model references', () => {
+  assert.equal(EDIT_REFERENCE_TOTAL_BYTES, 30 * 1024 * 1024)
+  assert.equal(MAX_EDIT_REFERENCES, 14)
 })
 
 test('the generic Images relay uses distinct pixel sizes for distinct ratios', async t => {

@@ -1395,6 +1395,13 @@ const history = {
     if (index >= 0) persistedHistory.splice(index, 1)
     return persistedHistory
   },
+  async removeMany(ids) {
+    const targets = new Set(ids)
+    for (let index = persistedHistory.length - 1; index >= 0; index -= 1) {
+      if (targets.has(persistedHistory[index].id)) persistedHistory.splice(index, 1)
+    }
+    return persistedHistory
+  },
   async clear() {
     persistedHistory.splice(0)
     return persistedHistory
@@ -1943,6 +1950,9 @@ await check('C3 generate route persists history server-side and enforces loopbac
   assert.equal(persistedHistory[0].images.length, 2)
   assert.equal(body.history.length, 1)
   assert.equal(body.history[0].images[0].durationMs, body.images[0].durationMs, '#66: history preserves the generation clock')
+  const removedMany = await post('/api/dsh-imagegen/history/remove', { ids: [body.history[0].id, 'missing-id'] })
+  assert.equal(removedMany.body.ok, true)
+  assert.equal(removedMany.body.entries.length, 0, 'batch removal accepts ids and ignores missing entries')
   const missing = await post('/api/dsh-imagegen/generate', { mode: 'text', model: 'gpt-image-2', prompt: '  ', size: 'auto', quality: 'auto', n: 1, detail: '' })
   assert.equal(missing.body.ok, false)
   assert.match(missing.body.message, /prompt is required/)
@@ -2305,6 +2315,9 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
       assert.ok(storedImage, 'the returned source_image must resolve through the attachment store')
       return storedImage
     },
+    imageHostPath(ref) {
+      return saved.has(ref.attachmentId) ? join(tmpdir(), 'dsh-agent-images', `${ref.attachmentId}.png`) : undefined
+    },
   }
   let enabled = true
   let lastReadImageAttachmentId
@@ -2348,6 +2361,7 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
     const generated = await tools.get('generate_image').execute({ prompt: 'a mismatch cat', size: '1:1', quality: '4k', detail: 'standard' }, { agent })
     assert.equal(generated.status, 'completed', 'the Agent tool waits for the task to finish')
     assert.equal(generated.images.length, 2)
+    assert.ok(generated.images.every(image => typeof image.path === 'string' && image.path.endsWith('.png')), 'Agent results carry absolute attachment paths (#119)')
     const generatedRendered = tools.get('generate_image').output.render({ prompt: 'a cat' }, generated)
     assert.equal(generatedRendered.filter(block => block.type === 'image').length, 0, 'generated images stay out of model-facing tool content')
     const generatedArgs = { prompt: 'a cat' }
@@ -2469,6 +2483,7 @@ await check('C9 Agent tools wait for results, keep images in the UI view, edit, 
       const commandResult = await command.handler({ agent: commandAgent, rawInput: 'edit via command', signal: new AbortController().signal })
       assert.equal(commandResult.kind, 'success')
       assert.match(commandResult.text, /图片编辑已完成/)
+      assert.match(commandResult.text, /- .*\.png/)
       assert.equal(commandMessages.length, 2, 'command result is committed as a durable message')
       assert.ok(host.latestSessionImage(commandMessages), 'the next command can discover the committed result')
       assert.equal(sent.length, 0, 'slash command does not send a chat-model message')
@@ -6261,11 +6276,15 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     await new Promise(resolve => setTimeout(resolve, 25))
     // #68: restoring a comparison record can leave compare mode on; this form
     // submits exactly one task, so the test states the mode it exercises.
-    const multiCompare = view.querySelector('[class*="compareToggle"] input')
-    if (multiCompare.checked) {
-      multiCompare.click()
+    view.querySelector('[data-compare-open]').dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+    await waitForSelector(dom.window.document, '[data-compare-drawer]')
+    const compareEnabledToggle = dom.window.document.querySelector('[data-compare-drawer] input[type="checkbox"]')
+    if (compareEnabledToggle.checked) {
+      compareEnabledToggle.click()
       await new Promise(resolve => setTimeout(resolve, 25))
     }
+    dom.window.document.querySelector('[data-compare-close]').dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+    await waitUntil(() => dom.window.document.querySelector('[data-compare-drawer]') === null)
     const beforeMultiSubmit = ecommerceSubmissions.length
     view.querySelector('button[class*="generateButton"]').click()
     assert.ok(await waitUntil(() => ecommerceSubmissions.length === beforeMultiSubmit + 1), 'multi-reference form submits a task')
@@ -6352,12 +6371,16 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
         upload.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
         await waitForSelector(view, '[data-edit-reference]')
       }
-      const toggle = view.querySelector('[class*="compareToggle"] input')
+      view.querySelector('[data-compare-open]').dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+      await waitForSelector(dom.window.document, '[data-compare-drawer]')
+      const toggle = dom.window.document.querySelector('[data-compare-drawer] input[type="checkbox"]')
       if (!toggle.checked) toggle.click()
       await new Promise(resolve => setTimeout(resolve, 30))
-      const models = [...view.querySelectorAll('[class*="compareModelChoices"] input')]
+      const models = [...dom.window.document.querySelectorAll('[data-compare-drawer] [data-compare-model] input')]
       assert.ok(models.length >= 2, 'comparison fixture offers two models')
       for (let index = 0; index < models.length; index++) if (models[index].checked !== (index < 2)) models[index].click()
+      dom.window.document.querySelector('[data-compare-close]').dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+      await waitUntil(() => dom.window.document.querySelector('[data-compare-drawer]') === null)
       const promptField = view.querySelector('textarea')
       nativeTextAreaSetter.call(promptField, 'Comparison animation regression')
       promptField.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
@@ -6465,7 +6488,11 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     assert.ok(historyRow.closest('[data-active]') !== null, 'the restored history row is the active one')
     assert.equal(historyRow.getAttribute('aria-current'), 'true', 'the active row is exposed as current')
     assert.equal(jsdomDocument.querySelectorAll('[data-dsh-imagegen-history] [class*="historyItem"][data-active]').length, 1, 'only one history row is active at a time')
-    assert.equal(view.querySelector('[class*="compareToggle"] input').checked, true, 'a comparison record restores its comparison mode')
+    view.querySelector('[data-compare-open]').dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+    await waitForSelector(dom.window.document, '[data-compare-drawer]')
+    assert.equal(dom.window.document.querySelector('[data-compare-drawer] input[type="checkbox"]').checked, true, 'a comparison record restores its comparison mode')
+    dom.window.document.querySelector('[data-compare-close]').dispatchEvent(new jsdomWindow.MouseEvent('click', { bubbles: true }))
+    await waitUntil(() => dom.window.document.querySelector('[data-compare-drawer]') === null)
     assert.ok(await waitUntil(() => {
       try { return JSON.parse(jsdomWindow.localStorage.getItem('dsh-imagegen:generation-settings')).size === '1:1' } catch { return false }
     }), '#68: the restored size is remembered for the next launch')

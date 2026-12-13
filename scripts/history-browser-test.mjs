@@ -376,6 +376,45 @@ try {
   assert.ok(Math.abs(trio[1].y - trio[2].y) < 1, 'three portrait cards share the first row')
   assert.ok(trio[2].x > trio[1].x, 'the three portrait cards fill the width instead of leaving a half-empty second row')
   console.log('PASS result sheet: legacy dimensions, image fit, width-aware landscape pairs and dynamic portrait rows')
+
+  // Batch delete + folder expansion: select whole history groups, not every
+  // image row, so a thread with several versions disappears in one request.
+  await page.goto(base)
+  const batchSearch = page.getByRole('textbox', { name: '搜索提示词或模型…' })
+  await batchSearch.fill('Archive record 16')
+  const folder = page.locator('[data-history-group][data-has-versions]').first()
+  await folder.waitFor()
+  const folderExpand = folder.locator('[data-history-expand]')
+  const folderVersions = folder.locator('[data-iteration-versions]')
+  const versionsBefore = await folderVersions.count()
+  await folderExpand.click()
+  await page.waitForTimeout(120)
+  assert.equal(await folderVersions.count(), versionsBefore === 1 ? 0 : 1, 'folder versions collapse and expand')
+  if (versionsBefore === 0) {
+    await folderExpand.click()
+    await page.waitForTimeout(120)
+  }
+  await batchSearch.clear()
+  await page.locator('[data-history-group]').nth(1).waitFor()
+  await page.locator('[data-history-batch]').click()
+  await page.locator('[data-history-bulk-bar]').waitFor()
+  const groupRows = page.locator('[data-history-group]')
+  await groupRows.nth(0).locator('[data-history-group-select]').check()
+  await groupRows.nth(1).locator('[data-history-group-select]').check()
+  const selectedKeys = await groupRows.evaluateAll(elements => elements
+    .filter(element => element.querySelector('[data-history-group-select]:checked'))
+    .map(element => element.getAttribute('data-history-group')))
+  assert.equal(selectedKeys.length, 2)
+  assert.ok((await page.locator('[data-history-bulk-bar]').innerText()).includes('已选 2 个'))
+  page.once('dialog', dialog => { void dialog.accept() })
+  const removed = page.waitForResponse(response => response.url().endsWith('/history/remove') && response.request().postDataJSON()?.ids?.length >= 2)
+  await page.getByRole('button', { name: '删除选中', exact: true }).click()
+  await removed
+  await page.waitForFunction(keys => keys.every(key => ![...document.querySelectorAll('[data-history-group]')].some(element => element.getAttribute('data-history-group') === key)), selectedKeys)
+  assert.equal(await page.locator('[data-history-bulk-bar]').count(), 0, 'batch mode closes after deletion')
+  assert.deepEqual(errors, [])
+  await page.screenshot({ path: fileURLToPath(new URL('../.test-artifacts/history-batch-delete.png', import.meta.url)) })
+  console.log('PASS history batch delete Chromium: folder expansion, multi-group selection and one-shot removal')
 } catch (error) {
   if (page) { mkdirSync(new URL('../.test-artifacts', import.meta.url), { recursive: true }); await page.screenshot({ path: fileURLToPath(new URL('../.test-artifacts/history-failure.png', import.meta.url)) }) }
   throw error

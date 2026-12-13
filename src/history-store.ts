@@ -9,7 +9,7 @@
  */
 
 import { promises as fs } from 'node:fs'
-import { EDIT_REFERENCE_LIMIT, EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES } from './edit-reference-policy.ts'
+import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, MAX_EDIT_REFERENCES } from './edit-reference-policy.ts'
 import { pickImageMetadata } from './image-metadata.ts'
 import path from 'node:path'
 import type { GenerateMode, HistoryEntry, HistoryEntryInput } from './protocol.ts'
@@ -283,7 +283,7 @@ export async function appendHistory(input: HistoryEntryInput): Promise<HistoryEn
       }
       const refs = input.refs ?? []
       const sizes = refs.map(ref => Buffer.byteLength(ref.b64, 'base64'))
-      if (refs.length <= EDIT_REFERENCE_LIMIT && sizes.every(size => size <= EDIT_REFERENCE_MAX_BYTES) && sizes.reduce((sum, size) => sum + size, 0) <= EDIT_REFERENCE_TOTAL_BYTES) {
+      if (refs.length <= MAX_EDIT_REFERENCES && sizes.every(size => size <= EDIT_REFERENCE_MAX_BYTES) && sizes.reduce((sum, size) => sum + size, 0) <= EDIT_REFERENCE_TOTAL_BYTES) {
         for (const [index, ref] of refs.entries()) {
           const file = `${prefix}-ref-${index}.${extensionOf(ref.mime)}`
           await writeImage(path.join(refsDir(root), file), ref.b64)
@@ -308,6 +308,22 @@ export async function removeHistory(id: string): Promise<HistoryEntry[]> {
     const targets = previous.filter(entry => entry.id === id)
     if (targets.length === 0) return previous.map(toWire)
     const kept = previous.filter(entry => entry.id !== id)
+    await writeIndex(root, kept)
+    for (const target of targets) await removeEntryFiles(root, target)
+    return kept.map(toWire)
+  })
+}
+
+/** Remove several entries in one index write (batch delete). */
+export async function removeHistoryMany(ids: readonly string[]): Promise<HistoryEntry[]> {
+  const root = imageDataRoot()
+  const targetIds = new Set(ids.filter(id => typeof id === 'string' && id !== ''))
+  if (targetIds.size === 0) return listHistory()
+  return mutateHistory(async () => {
+    const previous = await readIndex(root)
+    const targets = previous.filter(entry => targetIds.has(entry.id))
+    if (targets.length === 0) return previous.map(toWire)
+    const kept = previous.filter(entry => !targetIds.has(entry.id))
     await writeIndex(root, kept)
     for (const target of targets) await removeEntryFiles(root, target)
     return kept.map(toWire)

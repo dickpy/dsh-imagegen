@@ -6,7 +6,7 @@ import { clipboardImageFiles, editReferenceLimit, useEditReferences } from '../s
 import { tt } from '../src/client/helpers.ts'
 const base = { apiUrl: 'https://example.test/v1', apiUrlFull: false, models: [] }
 const policies = [
-  ['gpt-image-2', base, 10], ['grok-imagine-image', base, 1], ['nanobanana2', base, 1], ['dall-e-2', base, 1],
+  ['gpt-image-2', base, 10], ['grok-imagine-image', base, 1], ['nanobanana2', base, 1], ['nanobanana3', base, 14], ['dall-e-2', base, 1],
   ['qwen-image-edit', base, 1], ['qwen-image-edit', {...base, apiUrl:'https://api-inference.modelscope.cn'}, 10],
   ['image-01', base, 1], ['seedream-5.0', base, 10], ['custom-alias', {...base,models:[{alias:'custom-alias',id:'grok-imagine-image'}]}, 1],
   ['grok-imagine-image', {...base,protocol:'chat-completions'}, 10], ['grok-imagine-image', {...base,auth:'subscription'}, 5],

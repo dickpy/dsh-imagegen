@@ -143,6 +143,8 @@ export function promptCharLimit(model: string): number | null {
 
 /** Official Gemini image ids served by Nano Banana gateways. */
 const NANOBANANA_GEMINI_IDS = new Set([
+  'gemini-nano-banana-3',
+  'gemini-nano-banana-3-preview',
   'gemini-3-pro-image',
   'gemini-3-pro-image-preview',
   'gemini-3.1-flash-image',
@@ -165,11 +167,19 @@ const EXTREME_NANO_RATIOS = ['1:4', '4:1', '1:8', '8:1'] as const
 const EXTENDED_BASE_RATIOS = [...BASE_IMAGE_RATIOS, ...EXTRA_NANO_RATIOS] as const
 const EXTENDED_NANO_RATIOS = [...EXTENDED_BASE_RATIOS, ...EXTREME_NANO_RATIOS] as const
 
+/** Nano Banana 3 ids: official Gemini name, relay aliases, and Runware's
+ *  prefixed variant (`google-gemini-nano-banana-3`). Classification only;
+ *  requests always keep the user's original model id. */
+export function isNanoBanana3(model: string): boolean {
+  return /^(?:(?:google-)?gemini-)?nano-?banana-?3(?:\.\d+)?(?:[-_.]|$)/.test(familyIdOf(model))
+}
+
 /** The panel's base choices plus the ratios exposed by the resolved Nano model. */
 export function imageRatiosFor(model: string): readonly string[] {
   if (modelFamily(model) !== 'nanobanana') return BASE_IMAGE_RATIOS
   const id = familyIdOf(model)
-  if (/^(?:(?:gemini-)?nano-?banana-?2(?:\.\d+)?|gemini-3\.1-flash-image)(?:[-_.]|$)/.test(id)
+  if ((/^(?:(?:google-)?gemini-)?nano-?banana-?[23](?:\.\d+)?(?:[-_.]|$)/.test(id)
+    || /^gemini-3\.1-flash-image(?:[-_.]|$)/.test(id))
     && !/(?:^|-)lite(?:-|$)/.test(id)) {
     return EXTENDED_NANO_RATIOS
   }
@@ -184,7 +194,15 @@ function describeFamily(model: string): FamilyDescription {
   if (/^gpt-image/i.test(id)) return { family: 'gpt-image', ...ENTRIES['gpt-image'] }
   if (/^dall-e/i.test(id)) return { family: 'dall-e', ...ENTRIES['dall-e'] }
   if (/^grok-imagine(?:-|$)/.test(id)) return { family: 'grok', ...ENTRIES.grok }
-  if (/^(?:gemini-)?nano-?banana/i.test(id) || NANOBANANA_GEMINI_IDS.has(id)) return { family: 'nanobanana', ...ENTRIES.nanobanana }
+  if (/^(?:(?:google-)?gemini-)?nano-?banana/i.test(id) || NANOBANANA_GEMINI_IDS.has(id)) {
+    return {
+      family: 'nanobanana',
+      ...ENTRIES.nanobanana,
+      ...isNanoBanana3(id)
+        ? { label: 'Nano Banana 3', labelZh: 'Nano Banana 3', qualityTiers: ['1K', '2K', '4K', '8K'] }
+        : {},
+    }
+  }
   if (/^(?:doubao-)?seedream/i.test(id)) return { family: 'seedream', ...ENTRIES.seedream }
   if (/^(?:sensenova[/:])?sensenova-u(?:\d|[-_.]|$)/i.test(id)) return { family: 'sensenova', ...ENTRIES.sensenova }
   if (/^(?:glm-image|cogview(?:-|$))/i.test(id)) return { family: 'zhipu', ...ENTRIES.zhipu }

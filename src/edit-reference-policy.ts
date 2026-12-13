@@ -1,10 +1,14 @@
-import { describeModel } from './model-catalog.ts'
+import { describeModel, isNanoBanana3 } from './model-catalog.ts'
 import { resolveChannelProtocol, type ChannelConfig } from './protocol.ts'
 
 export const EDIT_REFERENCE_LIMIT = 10
 export const EDIT_REFERENCE_MAX_BYTES = 10 * 1024 * 1024
-// Base64 expansion of 16 MiB leaves room in the host's 24 MiB JSON envelope.
-export const EDIT_REFERENCE_TOTAL_BYTES = 16 * 1024 * 1024
+// 30 MiB of raw references expands to ~40 MiB of base64 in the submit JSON.
+// The generate routes use a dedicated 64 MiB envelope so a mask and metadata
+// still fit; the general settings routes keep their 24 MiB cap.
+export const EDIT_REFERENCE_TOTAL_BYTES = 30 * 1024 * 1024
+/** Highest per-model reference count exposed by the current adapters. */
+export const MAX_EDIT_REFERENCES = 14
 export const SUBSCRIPTION_EDIT_REFERENCE_LIMIT = 5
 
 type EditChannel = Partial<Pick<ChannelConfig, 'apiUrl' | 'apiUrlFull' | 'protocol' | 'auth' | 'preset' | 'editViaGenerations'>>
@@ -24,8 +28,10 @@ export function upstreamEditReferenceLimit(model: string, channel: EditChannel =
   if (channel.auth === 'subscription') return SUBSCRIPTION_EDIT_REFERENCE_LIMIT
   if (resolveChannelProtocol(channel.apiUrl ?? '', channel.protocol) === 'chat-completions') return EDIT_REFERENCE_LIMIT
   if (usesJsonGenerationEdits(channel)) return 1 // #117 defines one string-valued image, not an array.
+  if (channel.preset === 'cloudflare-workers-ai') return 1
   const { family } = describeModel(model)
-  if (channel.preset === 'cloudflare-workers-ai' || ['grok', 'nanobanana', 'dall-e', 'cloudflare'].includes(family)) return 1
+  if (family === 'nanobanana') return isNanoBanana3(model) ? 14 : 1
+  if (['grok', 'dall-e', 'cloudflare'].includes(family)) return 1
   if (!channel.apiUrlFull) {
     const url = channel.apiUrl ?? ''
     let modelScope = false

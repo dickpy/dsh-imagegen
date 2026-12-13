@@ -29,6 +29,8 @@ interface AgentImageRef {
   width: number
   height: number
   name?: string
+  /** Absolute host path when the attachment backend stores a real file. */
+  path?: string
 }
 
 interface AgentTaskResult {
@@ -89,6 +91,7 @@ const imageRefSchema = {
     width: { type: 'integer', required: true },
     height: { type: 'integer', required: true },
     name: { type: 'string' },
+    path: { type: 'string' },
   },
 } as const
 
@@ -323,7 +326,15 @@ function acceptedMediaType(value: string): value is ImageMediaType {
   return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp' || value === 'image/gif'
 }
 
-function projectRef(ref: ImageAttachmentRef): AgentImageRef {
+function hostPathOf(ctx: Context, ref: ImageAttachmentRef): string | undefined {
+  try {
+    return ctx.attachments.imageHostPath?.(ref)
+  } catch {
+    return undefined
+  }
+}
+
+function projectRef(ref: ImageAttachmentRef, path?: string): AgentImageRef {
   return {
     attachment_id: String(ref.attachmentId),
     media_type: ref.mediaType,
@@ -331,6 +342,7 @@ function projectRef(ref: ImageAttachmentRef): AgentImageRef {
     width: ref.width,
     height: ref.height,
     ...ref.name === undefined ? {} : { name: ref.name },
+    ...path === undefined ? {} : { path },
   }
 }
 
@@ -373,6 +385,7 @@ function imagePresentationMeta(value: AgentTaskResult): { images: Array<Record<s
         height: image.height,
       }
       if (image.name !== undefined) ref.name = image.name
+      if (image.path !== undefined) ref.path = image.path
       return ref
     }),
   }
@@ -495,7 +508,7 @@ export function registerAgentImageTools(
     const existing = attachmentRefs.get(task.id)
     if (existing !== undefined) return existing
     const pending = ctx.attachments.saveImages((task.result?.images ?? []).map((image, index) => toSaveImage(image, task.id, index)))
-      .then(refs => refs.map(projectRef))
+      .then(refs => refs.map(ref => projectRef(ref, hostPathOf(ctx, ref))))
     attachmentRefs.set(task.id, pending)
     void pending.catch(() => {
       if (attachmentRefs.get(task.id) === pending) attachmentRefs.delete(task.id)
@@ -528,7 +541,7 @@ export function registerAgentImageTools(
         prompt: { type: 'string', required: true, description: 'Detailed image-generation prompt.' },
         model: { type: 'string', description: 'One of the configured image models. Defaults to the configured default image model, or the first model when none is configured.' },
         size: { type: 'string', description: 'Aspect ratio such as 1:1, 16:9, 9:16, or auto.' },
-        quality: { type: 'string', description: 'auto, 1k, 2k, or 4k.' },
+        quality: { type: 'string', description: 'auto, 1k, 2k, 4k, or 8k. 8K requires a model that supports it (Nano Banana 3).' },
         count: { type: 'integer', description: 'Number of images, 1 to 4. Defaults to 1.' },
         detail: { type: 'string', description: 'Optional provider detail value, for example standard or high.' },
         wait_for_completion: { type: 'boolean', description: 'Wait for images and return them in this tool result. Defaults to true; set false for background mode.' },
@@ -559,7 +572,7 @@ export function registerAgentImageTools(
     })),
     ctx.tools.register(defineTool({
       name: 'edit_image',
-      description: 'Edit an image. By default this tool call stays pending until the task reaches a final state; completed images are shown beside this tool call, while the model receives their attachment references, without creating a user message. Set wait_for_completion to false for background mode, then use get_image_generation_task explicitly. source_image must be an image reference returned by a completed generation or get_image_generation_task; pass that entire object unchanged. Alternatively set source to "canvas_selection" to use the image node the user selected on the infinite canvas. reference_images adds up to nine more references for models that accept several; narrower channels reject requests over their supported limit. Only configured image models are allowed; omit model to use the configured default image model (or the first model when none is configured).',
+      description: 'Edit an image. By default this tool call stays pending until the task reaches a final state; completed images are shown beside this tool call, while the model receives their attachment references, without creating a user message. Set wait_for_completion to false for background mode, then use get_image_generation_task explicitly. source_image must be an image reference returned by a completed generation or get_image_generation_task; pass that entire object unchanged. Alternatively set source to "canvas_selection" to use the image node the user selected on the infinite canvas. reference_images adds up to thirteen more references for models that accept several; Nano Banana 3 accepts 14 references total, while narrower channels reject requests over their supported limit. Only configured image models are allowed; omit model to use the configured default image model (or the first model when none is configured).',
       parameters: {
         prompt: { type: 'string', required: true, description: 'How to transform the source image.' },
         source_image: { ...imageRefSchema, description: 'Image reference returned by get_image_generation_task. Required unless source is "canvas_selection".' },
@@ -567,11 +580,11 @@ export function registerAgentImageTools(
         reference_images: {
           type: 'array',
           items: imageRefSchema,
-          description: 'Up to nine additional reference images (product shots, style references, extra angles). Only use multiple references if the selected channel supports them.',
+          description: 'Up to thirteen additional reference images (product shots, style references, extra angles). Only use multiple references if the selected channel supports them; Nano Banana 3 accepts 14 total.',
         },
         model: { type: 'string', description: 'One of the configured image models. Defaults to the configured default image model, or the first model when none is configured.' },
         size: { type: 'string', description: 'Aspect ratio such as 1:1, 16:9, 9:16, or auto.' },
-        quality: { type: 'string', description: 'auto, 1k, 2k, or 4k.' },
+        quality: { type: 'string', description: 'auto, 1k, 2k, 4k, or 8k. 8K requires a model that supports it (Nano Banana 3).' },
         count: { type: 'integer', description: 'Number of images, 1 to 4. Defaults to 1.' },
         detail: { type: 'string', description: 'Optional provider detail value.' },
         wait_for_completion: { type: 'boolean', description: 'Wait for images and return them in this tool result. Defaults to true; set false for background mode.' },
@@ -670,7 +683,7 @@ export function registerAgentImageTools(
           canvas_id: snapshot.document.id,
           title: snapshot.document.title,
           selected: selected.map(node => canvasNodeSummary(node, new Set(snapshot.selectedIds))),
-          images: images.map(projectRef),
+          images: images.map(ref => projectRef(ref, hostPathOf(ctx, ref))),
           message: images.length === 0
             ? 'The current selection contains no image node. Ask the user to select an image node first.'
             : `Showing ${images.length} selected canvas image(s).`,
