@@ -1,5 +1,5 @@
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
-import type { ConversationController, IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { IConversation } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 
@@ -12,9 +12,7 @@ export interface ChatImageEventDetail {
 }
 
 /** Composer-facing extension of the narrower public conversation interface. */
-export type ConversationService = IConversation
-  & Partial<Pick<ConversationController, 'createDraftImages' | 'releaseDraftImages'>>
-  & ConversationDraftApi
+export type ConversationService = IConversation & ConversationDraftApi
 
 /**
  * One browser-owned draft attachment. Identities are opaque branded strings at
@@ -29,15 +27,20 @@ export interface ConversationDraftAttachment {
 }
 
 /**
- * Draft verbs the 0.1.5+ shells expose in place of the image-only pair
- * (`createDraftImages` / `releaseDraftImages`). Declared structurally because
- * the pinned ui-conversation typings predate the rename.
+ * Draft verbs exposed by the running shell. DSH 0.3's `createDrafts` takes the
+ * owning Session and an `uploadImages` flag; the 0.1.x image-only pair
+ * (`createDraftImages` / `releaseDraftImages`) stays optional so the plugin
+ * still works on older shells.
  */
 export interface ConversationDraftApi {
   /** 0.1.5+: register files as drafts owned by the target session. */
-  createDrafts?(sessionId: SessionId, files: readonly File[]): readonly ConversationDraftAttachment[]
+  createDrafts?(sessionId: SessionId, files: readonly File[], uploadImages?: boolean): readonly ConversationDraftAttachment[]
   /** 0.1.5+: release drafts created by `createDrafts`. */
   releaseDraftAttachments?(attachments: readonly ConversationDraftAttachment[]): void
+  /** 0.1.2–0.2.x: image-only draft creation without a session argument. */
+  createDraftImages?(files: readonly File[]): readonly ConversationDraftAttachment[]
+  /** 0.1.2–0.2.x: image-only draft release. */
+  releaseDraftImages?(attachments: readonly ConversationDraftAttachment[]): void
 }
 
 /**
@@ -116,7 +119,7 @@ export function createConversationDrafts(
   sessionId: SessionId,
   files: readonly File[],
 ): readonly ConversationDraftAttachment[] | undefined {
-  if (typeof conversation.createDrafts === 'function') return conversation.createDrafts(sessionId, files)
+  if (typeof conversation.createDrafts === 'function') return conversation.createDrafts(sessionId, files, true)
   if (typeof conversation.createDraftImages === 'function') return conversation.createDraftImages(files)
   return undefined
 }

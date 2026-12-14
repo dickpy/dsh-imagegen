@@ -21,6 +21,7 @@ import type { ImageGenApi } from './api.ts'
 import type { ImageGenController } from './controller.ts'
 import { ImageGenPanel } from './ImageGenPanel.tsx'
 import type { ImageGenScope } from './settings-scope.ts'
+import type { SessionSelection } from './session-selection.ts'
 import type { ConversationService } from './conversation-sync.ts'
 import { HISTORY_HOST_SELECTOR } from './sidebar-entry.ts'
 import { applySidebarMode, sidebarModeOf } from './sidebar-mode.ts'
@@ -157,6 +158,7 @@ export function mountPanel(
   services: {
     sessions?: ISessions
     conversation?: ConversationService
+    selection?: SessionSelection
   } = {},
 ): () => void {
   let root: Root | undefined
@@ -275,10 +277,16 @@ export function mountPanel(
   }
   // Switching sessions (a row, a pinned session, a search result) leaves the
   // studio as well: the chat it sits beside is now another conversation.
-  const sessionList = services.sessions?.list
-  let currentSession = sessionList?.getSnapshot().current
-  const unsubscribeSessions = sessionList?.subscribe(() => {
-    const next = sessionList.getSnapshot().current
+  const readCurrentSession = (): string | undefined =>
+    services.selection?.current()
+    ?? (services.sessions?.list.getSnapshot() as { current?: string } | undefined)?.current
+  const subscribeCurrentSession = (listener: () => void): (() => void) =>
+    services.selection?.subscribe(listener)
+    ?? services.sessions?.list.subscribe(listener)
+    ?? (() => {})
+  let currentSession = readCurrentSession()
+  const unsubscribeSessions = subscribeCurrentSession(() => {
+    const next = readCurrentSession()
     if (next === currentSession) return
     currentSession = next
     if (controller.getSnapshot().panelOpen) controller.close()

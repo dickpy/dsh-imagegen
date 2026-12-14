@@ -13,8 +13,44 @@ import {
   type SnapshotStore,
 } from '@deepseek-ai/dsh-client-store'
 import type { SettingsPathOpView } from '@deepseek-ai/dsh-api-remotes/client'
-import type { SettingsScope, SettingsScopeSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import { SETTINGS_API, type ChannelConfig } from '../protocol.ts'
+
+/**
+ * Local settings-scope contract.
+ *
+ * DSH 0.3 removed the public `SettingsScope` types from
+ * `@deepseek-ai/dsh-client-ui-settings/client` (the settings page is now a
+ * slot-rendered section rather than a shared scope). This plugin keeps its own
+ * loopback bridge and only needs the read/write face it already implements, so
+ * the contract lives next to the implementation instead of depending on a
+ * host type that no longer exists.
+ */
+export interface SettingsScopeSnapshot<T> {
+  /** 'loading' until the first bridge read settles; 'unavailable' when the namespace is absent. */
+  status: 'loading' | 'ready' | 'unavailable'
+  /** Effective (defaults + base + user) section once ready. */
+  value: T | undefined
+  /** Composition base layer, when the host returns one. */
+  base?: unknown
+  /** Raw user layer, when the namespace has stored overrides. */
+  user?: unknown
+  /** Monotonic revision the last read was taken at. */
+  revision?: number
+  /** Whether the host document currently accepts writes. */
+  writable: boolean
+  /** Read source; 'host' for the bridge. */
+  mode?: string
+}
+
+/** The write face every settings card consumes. */
+export interface SettingsScope<T> {
+  getSnapshot(): SettingsScopeSnapshot<T>
+  subscribe(listener: () => void): () => void
+  set(field: string, value: unknown): Promise<void>
+  unset(field: string): Promise<void>
+  mutate(ops: readonly SettingsOp[], expectedRevision?: number): Promise<void>
+  dispose(): Promise<void>
+}
 
 /** One cascading-picker group: a configured channel and its model aliases. */
 export interface ImageModelGroup {

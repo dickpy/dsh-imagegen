@@ -4,6 +4,7 @@ import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
 import type { GeneratedImage } from '../protocol.ts'
 import { addConversationImageDraft } from './conversation-sync.ts'
 import type { ConversationService } from './conversation-sync.ts'
+import type { SessionSelection } from './session-selection.ts'
 import { conversationSessionTargets, currentConversationSessionId, type ConversationSessionTarget } from './session-target.ts'
 
 export interface PreparedConversationImage {
@@ -33,6 +34,8 @@ interface PendingConversationImage {
 export function useConversationImageAttachment(options: {
   sessions?: ISessions
   conversation?: ConversationService
+  /** Current-conversation + navigation shim (DSH 0.3 `uiSession` / `uiWorkspace`). */
+  selection?: SessionSelection
   prompt: string
   prepareImage: (image: GeneratedImage, index: number) => Promise<PreparedConversationImage>
   attachImage: (sessionId: string, dataUrl: string, name: string) => Promise<void>
@@ -40,7 +43,7 @@ export function useConversationImageAttachment(options: {
   onError: (error: unknown) => void
   onAdded: () => void
 }) {
-  const { sessions, conversation } = options
+  const { sessions, conversation, selection } = options
   const subscribe = useCallback((listener: () => void) => sessions?.list.subscribe(listener) ?? (() => {}), [sessions])
   const getSnapshot = useCallback(() => sessions?.list.getSnapshot(), [sessions])
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
@@ -82,14 +85,20 @@ export function useConversationImageAttachment(options: {
       // Follow the picture. Without this the image lands in a conversation the
       // user cannot see from the studio, which reads as "nothing happened";
       // opening the target session is exactly the sidebar click they expected.
-      try { sessions.open(sessionId) } catch { /* navigation is best-effort */ }
+      if (selection !== undefined) {
+        selection.open(sessionId)
+      } else {
+        try {
+          (sessions as unknown as { open?: (id: SessionId) => void }).open?.(sessionId)
+        } catch { /* navigation is best-effort */ }
+      }
       options.onAdded()
     } catch (error) {
       options.onError(error)
     } finally {
       setBusyKey(null)
     }
-  }, [conversation, options, sessions])
+  }, [conversation, options, selection, sessions])
 
   const add = useCallback((image: GeneratedImage, index: number, actionKey: number | string = index): void => {
     if (busyKey !== null || pending !== null) return
@@ -98,7 +107,7 @@ export function useConversationImageAttachment(options: {
       return
     }
 
-    const current = currentConversationSessionId(sessions)
+    const current = currentConversationSessionId(selection ?? sessions)
     if (current !== undefined && sessions.scope(current) !== undefined) {
       void perform(image, index, actionKey, current)
       return
@@ -110,7 +119,7 @@ export function useConversationImageAttachment(options: {
       return
     }
     setPending({ image, index, actionKey })
-  }, [busyKey, conversation, options, pending, perform, sessions])
+  }, [busyKey, conversation, options, pending, perform, selection, sessions])
 
   const selectTarget = useCallback((sessionId: SessionId): void => {
     if (pending === null || sessions === undefined) return

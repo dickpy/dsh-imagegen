@@ -30,6 +30,7 @@ import { ImageGenSettingsSection, ImageGenSettingsCardController } from './Setti
 import { ImageGenPluginsTab } from './PluginsTab.tsx'
 import { IMAGE_GEN_SECTION_ID, OPEN_IMAGE_GEN_CONFIG_EVENT } from './config-entry.tsx'
 import { bindImageGenScope, type ImageGenScope } from './settings-scope.ts'
+import { createSessionSelection } from './session-selection.ts'
 import { registerImageToolviews, type ImageToolViewOwnerProps } from './image-toolview.tsx'
 import type { ConversationService } from './conversation-sync.ts'
 import { CLIENT_BOOT_API, PLUGIN_VERSION } from '../protocol.ts'
@@ -235,17 +236,56 @@ export function apply(ctx: ClientContext): void {
       }
       return findSectionButton()
     }
+    const isMenuItem = (element: HTMLElement): boolean =>
+      element.getAttribute('role') === 'menuitem'
+      || element.closest('[role="menu"]') !== null
+    /** DSH 0.3 moved Settings behind the account menu; older shells render it directly. */
+    const findMenuSettingsItem = (): HTMLButtonElement | undefined => {
+      for (const item of document.querySelectorAll<HTMLButtonElement>('[role="menu"] button, [role="menuitem"]')) {
+        if (!isMenuItem(item)) continue
+        const text = (item.textContent ?? '').trim()
+        if (text.startsWith('设置') || text.startsWith('Settings') || text.startsWith('Настройки')) return item
+      }
+      return undefined
+    }
+    const findAccountMenuTrigger = (): HTMLButtonElement | undefined => {
+      for (const button of document.querySelectorAll<HTMLButtonElement>('button')) {
+        const label = (button.getAttribute('aria-label') ?? button.getAttribute('title') ?? '').trim()
+        if (label === '账号菜单' || label === 'Account menu' || label === 'Меню аккаунта') return button
+      }
+      return undefined
+    }
+    const waitForMenuSettingsItem = async (timeoutMs: number): Promise<HTMLButtonElement | undefined> => {
+      const deadline = Date.now() + timeoutMs
+      while (Date.now() < deadline) {
+        const item = findMenuSettingsItem()
+        if (item !== undefined) return item
+        await new Promise<void>(resolve => { window.setTimeout(resolve, 25) })
+      }
+      return findMenuSettingsItem()
+    }
     const openConfig = async (): Promise<void> => {
       try {
         let section = findSectionButton()
         if (section === undefined) {
-          const trigger = [...document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')]
+          const direct = [...document.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')]
             .find(isSettingsTrigger)
-          if (trigger === undefined) {
-            console.warn('[dsh-imagegen] Settings trigger not found; cannot open Image settings')
-            return
+          if (direct !== undefined) {
+            direct.click()
+          } else {
+            const accountMenu = findAccountMenuTrigger()
+            if (accountMenu === undefined) {
+              console.warn('[dsh-imagegen] Settings trigger not found; cannot open Image settings')
+              return
+            }
+            accountMenu.click()
+            const item = await waitForMenuSettingsItem(1200)
+            if (item === undefined) {
+              console.warn('[dsh-imagegen] Settings menu item not found; cannot open Image settings')
+              return
+            }
+            item.click()
           }
-          trigger.click()
           section = await waitForSectionButton(2500)
         }
         if (section === undefined) {
@@ -335,6 +375,7 @@ export function apply(ctx: ClientContext): void {
     const api = new ImageGenApi()
     const sessions = ctx.get('sessions') as ISessions | undefined
     const conversation = ctx.get('conversation') as ConversationService | undefined
+    const selection = createSessionSelection(ctx, sessions)
     const disposers: Array<() => void> = []
     try {
       // The launcher is a registered global panel, not an injected row: every
@@ -377,7 +418,7 @@ export function apply(ctx: ClientContext): void {
       // at is the authoritative one, not a DOM marker.
       disposers.push(watchPanelSelection(controller))
       disposers.push(mountSidebarSurfaces())
-      disposers.push(mountPanel(controller, api, scope, { sessions, conversation }))
+      disposers.push(mountPanel(controller, api, scope, { sessions, conversation, selection }))
     } catch (error) {
       // DOM failures degrade the studio, never the GUI.
       console.warn('[dsh-imagegen] mount failed:', error)

@@ -1,5 +1,6 @@
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
+import type { SessionSelection } from './session-selection.ts'
 
 /** The fields needed to present explicit conversation targets. */
 export type SessionTargetSnapshot = Pick<ReturnType<ISessions['list']['getSnapshot']>, 'ids' | 'byId'>
@@ -16,9 +17,21 @@ export interface ConversationSessionTarget {
   cwd?: string
 }
 
-/** Read only DSH's authoritative current selection; never infer from list order. */
-export function currentConversationSessionId(sessions: Pick<ISessions, 'list'> | undefined): SessionId | undefined {
-  return sessions?.list.getSnapshot().current
+/**
+ * Read only DSH's authoritative current selection; never infer from list order.
+ * Accepts the 0.3 selection shim or a legacy 0.2 sessions face.
+ */
+export function currentConversationSessionId(
+  source: SessionSelection | Pick<ISessions, 'list'> | undefined,
+): SessionId | undefined {
+  if (source === undefined) return undefined
+  if (typeof (source as SessionSelection).current === 'function') return (source as SessionSelection).current()
+  try {
+    const current = ((source as Pick<ISessions, 'list'>).list?.getSnapshot() as { current?: SessionId } | undefined)?.current
+    return typeof current === 'string' && current !== '' ? current : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**

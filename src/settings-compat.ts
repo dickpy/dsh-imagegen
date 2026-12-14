@@ -2,8 +2,20 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import * as settingsModule from '@deepseek-ai/dsh-settings'
-import type { SettingsNamespace, SettingsSectionHooks } from '@deepseek-ai/dsh-settings'
+import type { SettingsNamespace } from '@deepseek-ai/dsh-settings'
 import type z from '@deepseek-ai/schemastery'
+
+/**
+ * Hooks the legacy `installSettingsSection` installer accepted. DSH 0.3
+ * dropped the type (and the installer) but the shape is still what this plugin
+ * passes to older hosts, so it stays declared here.
+ */
+export interface SettingsSectionHooks<T> {
+  /** Adopt a live Config source when the host hands one back. */
+  setSource?: (source: () => T) => void
+  /** Re-announce the system-prompt section after a document change. */
+  onChange: () => void
+}
 
 type SettingsModuleCompat = {
   settingsNamespace?: (value: string) => SettingsNamespace

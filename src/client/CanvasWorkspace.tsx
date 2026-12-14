@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import type { CanvasAnnotation, CanvasAssetRef, CanvasConnection, CanvasDocument, CanvasFileKind, CanvasLayerInfo, CanvasLayerPlanItem, CanvasNode, CanvasRect, CanvasSkillConfigApplyResult, CanvasSkillConfigField, CanvasSkillConfigSaveResult, CanvasSkillConfigStep, CanvasSkillConfigView, CanvasSkillDescriptor, CanvasSkillLibrary, CanvasSkillOutput, CanvasSkillRunRequest, CanvasSkillTask, CanvasSketchStroke, GenerateRequest, GenerationTask, HistoryEntry } from '../protocol.ts'
 import type { ImageGenApi } from './api.ts'
-import { EDIT_REFERENCE_LIMIT } from '../edit-reference-policy.ts'
+import { EDIT_REFERENCE_LIMIT, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
 import { errorMessage, tt } from './helpers.ts'
 import { autoRemoveBackground, canvasToDataUrl, compositeAnnotatedResult, containRect, cropRaster, drawAnnotation, loadRaster, rectBetween, transparencyRatio } from './image-ops.ts'
 import { PosterEditor } from './PosterEditor.tsx'
@@ -87,6 +87,8 @@ interface CanvasWorkspaceProps {
   connected: boolean
   /** Channels whose credentials are currently usable. */
   connectedChannelIds?: ReadonlySet<string>
+  /** Adapter reference budget for one channel+model choice. */
+  referenceLimitFor?: (channelId: string, model: string) => number
   /** Whether the chat model used by canvas light actions is configured. */
   promptReady?: boolean
   history: HistoryEntry[]
@@ -1159,7 +1161,7 @@ function ComposerSelect(props: {
 }
 
 export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element {
-  const { api, modelGroups, defaultChannelId, connected, connectedChannelIds, promptReady = connected, history, gallery, tasks, importRequest, onImportRequestHandled, onOpenSettings } = props
+  const { api, modelGroups, defaultChannelId, connected, connectedChannelIds, referenceLimitFor, promptReady = connected, history, gallery, tasks, importRequest, onImportRequestHandled, onOpenSettings } = props
   const [projects, setProjects] = useState<ProjectSummary[]>([])
   const [document, setDocument] = useState<CanvasDocument | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
@@ -2622,7 +2624,8 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       let image: string | undefined
       let images: string[] | undefined
       let refName: string | undefined
-      if (referenceImages.length > EDIT_REFERENCE_LIMIT) throw new Error(tt('edit.modelLimit', { count: EDIT_REFERENCE_LIMIT }))
+      const referenceLimit = referenceLimitFor?.(composerChoice.channelId, model) ?? EDIT_REFERENCE_LIMIT
+      if (referenceImages.length > referenceLimit) throw new Error(tt('edit.modelLimit', { count: referenceLimit }))
       if (annotationPlan !== undefined) {
         image = annotationPlan.image
         refName = 'canvas-annotated.png'
@@ -2729,7 +2732,8 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       if (image !== undefined) {
         const baseId = directAsset === undefined ? references[0]?.id : sourceNode?.id
         const extras = references.filter(reference => reference.id !== baseId)
-        if (extras.length + 1 > EDIT_REFERENCE_LIMIT) throw new Error(tt('edit.modelLimit', { count: EDIT_REFERENCE_LIMIT }))
+        const referenceLimit = referenceLimitFor?.(retryChoice.channelId, model) ?? EDIT_REFERENCE_LIMIT
+        if (extras.length + 1 > referenceLimit) throw new Error(tt('edit.modelLimit', { count: referenceLimit }))
         if (extras.length > 0) images = await Promise.all(extras.map(reference => assetToDataUrl(usableAsset(reference)!)))
       }
       const request: GenerateRequest = {
@@ -2754,7 +2758,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : String(caught))
     }
-  }, [annotatedReference, api, channelIsConnected, defaultChannelId, modelGroups, onOpenSettings, patchNode, upstreamNodes])
+  }, [annotatedReference, api, channelIsConnected, defaultChannelId, modelGroups, onOpenSettings, patchNode, referenceLimitFor, upstreamNodes])
 
   // Orphan reconciliation: a generating placeholder whose task no longer exists
   // in the host feed (e.g. the host restarted) can never complete on its own.
