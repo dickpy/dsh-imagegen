@@ -10,14 +10,16 @@
 
 import { promises as fs } from 'node:fs'
 import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, MAX_EDIT_REFERENCES } from './edit-reference-policy.ts'
+import { randomUUID } from 'node:crypto'
 import { pickImageMetadata } from './image-metadata.ts'
 import path from 'node:path'
-import type { GenerateMode, HistoryEntry, HistoryEntryInput } from './protocol.ts'
+import type { GenerateMode, HistoryCategory, HistoryEntry, HistoryEntryInput } from './protocol.ts'
 import { notifyImageSaved } from './storage-sync.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 
 function imagesDir(root: string): string { return path.join(root, 'images') }
 function refsDir(root: string): string { return path.join(root, 'refs') }
+function categoriesFile(root: string): string { return path.join(root, 'categories.json') }
 
 // History mutations read and replace one shared index. Serialize them so
 // overlapping requests cannot each read an old index and lose the other's row.
@@ -50,6 +52,7 @@ interface StoredEntry {
   mode: GenerateMode
   model: string
   prompt: string
+  title?: string
   size: string
   quality: string
   detail: string
@@ -64,17 +67,24 @@ interface StoredEntry {
   channel?: string
   comparisonId?: string
   comparisonModels?: string[]
+  categoryId?: string
   workflow?: 'ecommerce'
   projectId?: string
   projectName?: string
   slotKey?: string
   slotLabel?: string
   canvas?: HistoryEntryInput['canvas']
+  tags?: string[]
 }
 
 /** The index.json shape. */
 interface IndexFile {
   entries: StoredEntry[]
+}
+
+/** The categories.json shape. */
+interface CategoriesFile {
+  categories: HistoryCategory[]
 }
 
 /** File extension for a MIME type (image file names). */
@@ -137,6 +147,38 @@ async function writeIndex(root: string, entries: StoredEntry[]): Promise<void> {
   }
 }
 
+/** Treat only a missing categories file as empty; never replace a failed read. */
+async function readCategories(root: string): Promise<HistoryCategory[]> {
+  let raw: string
+  try {
+    raw = await fs.readFile(categoriesFile(root), 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+  const invalidCategories = 'History categories are invalid (categories.json). Existing categories were preserved.'
+  let parsed: unknown
+  try { parsed = JSON.parse(raw) } catch (error) { throw new Error(invalidCategories, { cause: error }) }
+  const categories = (parsed as Partial<CategoriesFile> | null)?.categories
+  if (!Array.isArray(categories) || !categories.every(isStoredCategory)) throw new Error(invalidCategories)
+  return categories
+}
+
+/** Persist the category catalog. */
+async function writeCategories(root: string, categories: HistoryCategory[]): Promise<void> {
+  await fs.mkdir(root, { recursive: true })
+  const payload: CategoriesFile = { categories }
+  const file = categoriesFile(root)
+  const tmp = `${file}.tmp-${process.pid}`
+  try {
+    await fs.writeFile(tmp, JSON.stringify(payload), 'utf8')
+    await fs.rename(tmp, file)
+  } catch (error) {
+    await fs.rm(tmp, { force: true }).catch(() => {})
+    throw error
+  }
+}
+
 /** Structural guard for a stored entry. */
 function isStoredEntry(value: unknown): value is StoredEntry {
   if (value === null || typeof value !== 'object') return false
@@ -157,6 +199,9 @@ function isStoredEntry(value: unknown): value is StoredEntry {
     }))
     && (entry.parentId === undefined || typeof entry.parentId === 'string')
     && (entry.threadId === undefined || typeof entry.threadId === 'string')
+    && (entry.categoryId === undefined || typeof entry.categoryId === 'string')
+    && (entry.title === undefined || typeof entry.title === 'string')
+    && (entry.tags === undefined || Array.isArray(entry.tags) && entry.tags.every(tag => typeof tag === 'string'))
     && (entry.parentImageIndex === undefined || Number.isInteger(entry.parentImageIndex) && Number(entry.parentImageIndex) >= 0)
     && typeof entry.prompt === 'string'
     && Array.isArray(entry.images)
@@ -165,6 +210,18 @@ function isStoredEntry(value: unknown): value is StoredEntry {
       const record = image as Record<string, unknown>
       return typeof record.file === 'string' && typeof record.mime === 'string'
     })
+}
+
+/** Structural guard for one category. */
+function isStoredCategory(value: unknown): value is HistoryCategory {
+  if (value === null || typeof value !== 'object') return false
+  const category = value as Record<string, unknown>
+  return typeof category.id === 'string'
+    && category.id !== ''
+    && typeof category.name === 'string'
+    && category.name.trim() !== ''
+    && typeof category.createdAt === 'number'
+    && (category.parentId === undefined || typeof category.parentId === 'string')
 }
 
 /** Remove one entry's image files (best effort). */
@@ -185,6 +242,7 @@ function toWire(entry: StoredEntry): HistoryEntry {
     mode: entry.mode,
     model: entry.model,
     prompt: entry.prompt,
+    ...entry.title === undefined ? {} : { title: entry.title },
     size: entry.size,
     quality: entry.quality,
     detail: entry.detail,
@@ -205,6 +263,8 @@ function toWire(entry: StoredEntry): HistoryEntry {
     ...entry.channelId === undefined ? {} : { channelId: entry.channelId },
     ...entry.comparisonId === undefined ? {} : { comparisonId: entry.comparisonId },
     ...entry.comparisonModels === undefined ? {} : { comparisonModels: entry.comparisonModels },
+    ...entry.categoryId === undefined ? {} : { categoryId: entry.categoryId },
+    ...entry.tags === undefined ? {} : { tags: entry.tags },
     ...entry.workflow === undefined ? {} : { workflow: entry.workflow },
     ...entry.projectId === undefined ? {} : { projectId: entry.projectId },
     ...entry.projectName === undefined ? {} : { projectName: entry.projectName },
@@ -218,6 +278,124 @@ function toWire(entry: StoredEntry): HistoryEntry {
 export async function listHistory(): Promise<HistoryEntry[]> {
   const entries = await readIndex(imageDataRoot())
   return entries.map(toWire)
+}
+
+/** List the user-created history categories. */
+export async function listHistoryCategories(): Promise<HistoryCategory[]> {
+  return readCategories(imageDataRoot())
+}
+
+/** Create one category and return the full catalog plus the new row. */
+export async function createHistoryCategory(name: string, parentId?: string | null): Promise<{ categories: HistoryCategory[]; category: HistoryCategory }> {
+  const root = imageDataRoot()
+  return mutateHistory(async () => {
+    const categories = await readCategories(root)
+    const clean = name.trim()
+    if (clean === '') throw new Error('category name is required')
+    if (clean.length > 64) throw new Error('category name is too long')
+    const parent = parentId ?? undefined
+    if (parent !== undefined && !categories.some(category => category.id === parent)) {
+      throw new Error('parent category not found')
+    }
+    const category: HistoryCategory = { id: randomUUID(), name: clean, createdAt: Date.now(), ...parent === undefined ? {} : { parentId: parent } }
+    const next = [...categories, category]
+    await writeCategories(root, next)
+    return { categories: next, category }
+  })
+}
+
+/** Rename one category; an unknown id leaves the catalog unchanged. */
+export async function renameHistoryCategory(id: string, name: string): Promise<HistoryCategory[]> {
+  const root = imageDataRoot()
+  return mutateHistory(async () => {
+    const clean = name.trim()
+    if (clean === '') throw new Error('category name is required')
+    if (clean.length > 64) throw new Error('category name is too long')
+    const categories = await readCategories(root)
+    const next = categories.map(category => category.id === id ? { ...category, name: clean } : category)
+    if (next.some((category, index) => category.name !== categories[index]!.name)) await writeCategories(root, next)
+    return next
+  })
+}
+
+/** Delete a category and return its entries to the uncategorized pool. */
+export async function deleteHistoryCategory(id: string): Promise<{ categories: HistoryCategory[]; entries: HistoryEntry[] }> {
+  const root = imageDataRoot()
+  return mutateHistory(async () => {
+    const [categories, entries] = await Promise.all([readCategories(root), readIndex(root)])
+    const target = categories.find(category => category.id === id)
+    const nextCategories = categories
+      .filter(category => category.id !== id)
+      .map(category => {
+        if (category.parentId !== id) return category
+        if (target?.parentId === undefined) {
+          const { parentId: _parentId, ...rest } = category
+          return rest
+        }
+        return { ...category, parentId: target.parentId }
+      })
+    let changed = false
+    const nextEntries = entries.map(entry => {
+      if (entry.categoryId !== id) return entry
+      changed = true
+      const { categoryId: _removed, ...rest } = entry
+      return rest
+    })
+    if (nextCategories.length !== categories.length) await writeCategories(root, nextCategories)
+    if (changed) await writeIndex(root, nextEntries)
+    return { categories: nextCategories, entries: nextEntries.map(toWire) }
+  })
+}
+
+/** Move any number of history entries into one category, or out of all of them. */
+export async function assignHistoryCategory(ids: string[], categoryId: string | null): Promise<HistoryEntry[]> {
+  const root = imageDataRoot()
+  return mutateHistory(async () => {
+    const [categories, entries] = await Promise.all([readCategories(root), readIndex(root)])
+    if (categoryId !== null && !categories.some(category => category.id === categoryId)) {
+      throw new Error('history category not found')
+    }
+    const wanted = new Set(ids)
+    let changed = false
+    const next = entries.map(entry => {
+      if (!wanted.has(entry.id)) return entry
+      if (entry.categoryId === (categoryId ?? undefined)) return entry
+      changed = true
+      if (categoryId === null) {
+        const { categoryId: _removed, ...rest } = entry
+        return rest
+      }
+      return { ...entry, categoryId }
+    })
+    if (changed) await writeIndex(root, next)
+    return next.map(toWire)
+  })
+}
+
+/** Set or clear the display title on every entry of one history group. */
+export async function renameHistoryTitle(ids: string[], title: string): Promise<HistoryEntry[]> {
+  const root = imageDataRoot()
+  return mutateHistory(async () => {
+    const clean = title.trim()
+    if (clean.length > 200) throw new Error('history title is too long')
+    const wanted = new Set(ids)
+    const entries = await readIndex(root)
+    let changed = false
+    const next = entries.map(entry => {
+      if (!wanted.has(entry.id)) return entry
+      if (clean === '') {
+        if (entry.title === undefined) return entry
+        changed = true
+        const { title: _title, ...rest } = entry
+        return rest
+      }
+      if (entry.title === clean) return entry
+      changed = true
+      return { ...entry, title: clean }
+    })
+    if (changed) await writeIndex(root, next)
+    return next.map(toWire)
+  })
 }
 
 /** Append one generation while retaining all previous records and files. */

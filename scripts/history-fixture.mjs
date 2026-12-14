@@ -21,11 +21,11 @@ const entries = ['text-a', 'text-b', 'edit', 'missing'].map((id, index) => ({
 entries.push({ ...entries[0], id: 'live-history', prompt: 'Saved live task', comparisonId: 'live-run', images: [{ url: '/history/image/live.png', mime: 'image/png' }] })
 const delays = new Map()
 const json = (res, value) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(value)) }
-const css = `:root{--dsw-alias-bg-base:#fff;--dsw-alias-bg-layer-1:#fcfcfd;--dsw-alias-bg-layer-2:#f1f2f6;--dsw-alias-border-l1:#e2e3ea;--dsw-alias-label-primary:#25262a;--dsw-alias-label-secondary:#575b65;--dsw-alias-label-tertiary:#858b98}*{box-sizing:border-box}html,body{margin:0;height:100%;font-family:system-ui,sans-serif}body{display:flex}#root{flex:1;min-width:0;height:100%}.fixture-controls{height:36px;display:flex;align-items:center;gap:10px;padding:4px 14px;background:#eceef3}.host_sidebarCol{width:260px;flex:none}.host_root{height:100%;display:flex;flex-direction:column;padding:8px;gap:8px}.host_logoRow{height:36px;flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;position:relative}.host_brand{flex:1;display:flex;align-items:center;border:0;background:transparent;font:inherit;color:#25262a;text-align:left;cursor:pointer}.host_toggle{width:28px;height:28px;flex:none;border:0;border-radius:6px;background:transparent;color:#575b65;cursor:pointer}.host_newSessionRow{height:38px;flex:none;display:flex;align-items:center;gap:6px}.host_newSession{container-type:inline-size;flex:1 1 auto;min-width:0;height:38px;overflow:hidden}.host_newSessionContent{display:flex;gap:8px;align-items:center;justify-content:center;width:100cqw;white-space:nowrap}.host_quickAction{width:28px;flex:none}.host_scrollRegion,.host_scrollArea{display:flex;flex:1;min-height:0;flex-direction:column}.host_regionArea{flex:1;min-height:0;position:relative}.host_footArea{height:24px;flex:none}.host_panelList{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}.host_panelEntry{display:flex;border-inline:3px solid transparent;border-radius:8px;background-clip:padding-box}.host_panelRow{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;margin:0;padding:5px 9px;box-sizing:border-box;border:0;border-radius:8px;background:transparent;color:#25262a;font:inherit;line-height:22px;text-align:left;cursor:pointer}`
+const css = `:root{--dsw-alias-bg-base:#fff;--dsw-alias-bg-layer-1:#fcfcfd;--dsw-alias-bg-layer-2:#f1f2f6;--dsw-alias-border-l1:#e2e3ea;--dsw-alias-label-primary:#25262a;--dsw-alias-label-secondary:#575b65;--dsw-alias-label-tertiary:#858b98}*{box-sizing:border-box}html,body{margin:0;height:100%;font-family:system-ui,sans-serif}body{display:flex}#root{flex:1;min-width:0;height:100%}.fixture-controls{height:36px;display:flex;align-items:center;gap:10px;padding:4px 14px;background:#eceef3}.host_sidebarCol{width:260px;flex:none}.host_root{height:100%;display:flex;flex-direction:column;padding:8px;gap:8px}.host_logoRow{height:36px;flex:none;display:flex;align-items:center;justify-content:flex-end;gap:8px;position:relative}.host_brand{flex:1;display:flex;align-items:center;border:0;background:transparent;font:inherit;color:#25262a;text-align:left;cursor:pointer}.host_toggle{width:28px;height:28px;flex:none;border:0;border-radius:6px;background:transparent;color:#575b65;cursor:pointer}.host_newSessionRow{height:38px;flex:none;display:flex;align-items:center;gap:6px}.host_newSessionAnchor{display:contents}.host_newSession{container-type:inline-size;flex:1 1 auto;min-width:0;height:38px;overflow:hidden}.host_newSessionContent{display:flex;gap:8px;align-items:center;justify-content:center;width:100cqw;white-space:nowrap}.host_quickAction{width:28px;flex:none}.host_scrollRegion,.host_scrollArea{display:flex;flex:1;min-height:0;flex-direction:column}.host_scrollRegion{margin-top:4px}.host_regionArea{flex:1;min-height:0;position:relative}.host_footArea{height:40px;flex:none;display:flex;flex-direction:column}.host_footerActions{flex:none}.host_settingsArea{flex:none}.host_settings{width:100%;height:32px}.host_panelList{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}.host_panelEntry{display:flex;border-inline:3px solid transparent;border-radius:8px;background-clip:padding-box}.host_panelUnpin{width:28px;height:28px;flex:none;border:0;background:transparent}.host_panelRow{display:flex;align-items:center;gap:6px;width:100%;min-height:32px;margin:0;padding:5px 9px;box-sizing:border-box;border:0;border-radius:8px;background:transparent;color:#25262a;font:inherit;line-height:22px;text-align:left;cursor:pointer}`
 // The shipped shell's own shape: the collapse control is a SIBLING of the brand
 // inside `logoRow` (non-darwin), and a skin adds its own top band. Keeping both
 // here is what makes the "collapse button disappears" regression reachable.
-const sidebar = '<aside class="host_sidebarCol" data-pane="sidebar"><div class="host_root"><div class="host_logoRow"><button class="host_brand" type="button">DSH 0.2.2-rc.3</button><button class="host_toggle" type="button" data-sidebar-toggle aria-label="收起侧边栏" onclick="window.toggleClicks=(window.toggleClicks||0)+1">⟨</button></div><div class="host_newSessionRow"><button class="host_newSession" aria-label="新建会话" onclick="window.nativeSessions=(window.nativeSessions||0)+1"><span class="host_newSessionContent"><span>＋</span><span>新建会话</span></span></button><button class="host_quickAction">⋮</button></div><div class="host_scrollRegion"><div class="host_scrollArea"><nav class="host_panelList" aria-label="全局面板"><button class="host_panelRow" type="button">插件</button><button class="host_panelRow" type="button">自动化任务</button></nav><div class="host_regionArea">Native sessions</div></div></div><div class="host_footArea">Account</div></div></aside>'
+const sidebar = '<aside class="host_sidebarCol" data-pane="sidebar"><div class="host_root"><div class="host_logoRow"><button class="host_brand" type="button">DSH 0.2.2-rc.3</button><button class="host_toggle" type="button" data-sidebar-toggle aria-label="收起侧边栏" onclick="window.toggleClicks=(window.toggleClicks||0)+1">⟨</button></div><div class="host_newSessionRow"><span class="host_newSessionAnchor"><button class="host_newSession" aria-label="新建会话" onclick="window.nativeSessions=(window.nativeSessions||0)+1"><span class="host_newSessionContent"><span>＋</span><span>新建会话</span></span></button></span><button class="host_quickAction">⋮</button></div><div class="host_scrollRegion"><div class="host_scrollArea"><nav class="host_panelList" aria-label="全局面板"><button class="host_panelRow" type="button">插件</button><div class="host_panelEntry"><button class="host_panelRow" type="button">自动化任务</button><button class="host_panelUnpin" type="button" aria-label="从侧边栏取消固定">×</button></div></nav><div class="host_regionArea">Native sessions</div></div></div><div class="host_footArea"><div class="host_footerActions"></div><div class="host_settingsArea"><div data-slot="sidebar.settings"><button class="host_settings" type="button">更多</button></div></div></div></div></aside>'
 const mountSidebar = 'const c = new window.studioSidebar.Controller(); c.open(); window.sidebarController=c; window.sidebarDispose=window.studioSidebar.mount();'
 // The shipped shell renders the plugin's launcher icon inside its `sidebar.panellist`
 // row; the static fixture shell predates that, so the row gets the same marker the
@@ -60,6 +60,10 @@ export async function startHistoryFixture({ routes = [] } = {}) {
     { id: 'sense', preset: '', name: 'SenseNova relay', apiUrl: 'https://relay.example/v1', apiUrlFull: false, protocol: 'images', models: [{ alias: 'SenseNova image', id: 'sensenova-u1.5-lite' }, { alias: 'GPT fallback', id: 'gpt-image-2' }] },
     { id: 'plain', preset: '', name: 'OpenAI channel', apiUrl: 'https://api.openai.com/v1', apiUrlFull: false, protocol: 'images', models: [{ alias: 'GPT Image', id: 'gpt-image-2' }] },
   ] }
+  let categories = []
+  let categorySequence = 0
+  const categoryFailures = new Map()
+  const titleFailures = new Map()
   let revision = 1
   const settingsMutations = []
   const requests = []
@@ -111,7 +115,52 @@ export async function startHistoryFixture({ routes = [] } = {}) {
     if (req.url.endsWith('/tasks/list')) return json(res, { ok: true, tasks: [{ ...task, result: undefined, resultAvailable: true }] })
     if (req.url.endsWith('/tasks/get')) return json(res, { ok: true, task })
     if (req.url.endsWith('/tasks/submit')) { requests.push(body); return json(res, { ok: true, task: { ...task, request: body } }) }
-    if (req.url.endsWith('/history/list')) return json(res, { ok: true, entries })
+    if (req.url.endsWith('/history/categories')) {
+      const op = body.op
+      if (op === 'list') return json(res, { ok: true, categories })
+      if (op === 'create') {
+        const category = { id: `cat-${++categorySequence}`, name: String(body.name ?? '').trim(), createdAt: Date.now(), ...(typeof body.parentId === 'string' && body.parentId !== '' ? { parentId: body.parentId } : {}) }
+        categories.push(category)
+        return json(res, { ok: true, categories, category })
+      }
+      if (op === 'rename') {
+        if (categoryFailures.has(body.id)) return json(res, { ok: false, code: 'history-category-failed', message: categoryFailures.get(body.id) })
+        categories = categories.map(category => category.id === body.id ? { ...category, name: String(body.name ?? '').trim() } : category)
+        return json(res, { ok: true, categories })
+      }
+      if (op === 'delete') {
+        const target = categories.find(category => category.id === body.id)
+        categories = categories.filter(category => category.id !== body.id)
+        categories = categories.map(category => category.parentId !== body.id ? category : target?.parentId === undefined ? (() => { const { parentId: _p, ...rest } = category; return rest })() : { ...category, parentId: target.parentId })
+        for (const entry of entries) if (entry.categoryId === body.id) delete entry.categoryId
+        return json(res, { ok: true, categories, entries })
+      }
+      return json(res, { ok: false, code: 'bad-request', message: 'unknown category operation' })
+    }
+    if (req.url.endsWith('/history/assign')) {
+      const ids = new Set(Array.isArray(body.ids) ? body.ids : [])
+      if (categoryFailures.has(body.categoryId)) return json(res, { ok: false, code: 'history-category-failed', message: categoryFailures.get(body.categoryId) })
+      for (const entry of entries) {
+        if (!ids.has(entry.id)) continue
+        if (body.categoryId === null) delete entry.categoryId
+        else entry.categoryId = body.categoryId
+      }
+      return json(res, { ok: true, entries })
+    }
+    if (req.url.endsWith('/history/title')) {
+      const ids = new Set(Array.isArray(body.ids) ? body.ids : [])
+      const failedId = [...ids].find(id => titleFailures.has(id))
+      if (failedId !== undefined) return json(res, { ok: false, code: 'history-title-failed', message: titleFailures.get(failedId) })
+      for (const entry of entries) {
+        if (!ids.has(entry.id)) continue
+        if (String(body.title ?? '').trim() === '') delete entry.title
+        else entry.title = String(body.title).trim()
+      }
+      return json(res, { ok: true, entries })
+    }
+    if (req.url.endsWith('/history/list')) {
+      return json(res, { ok: true, entries })
+    }
     if (req.url.endsWith('/history/remove')) {
       const ids = new Set(Array.isArray(body.ids) ? body.ids : [body.id])
       for (let index = entries.length - 1; index >= 0; index -= 1) {
@@ -123,5 +172,5 @@ export async function startHistoryFixture({ routes = [] } = {}) {
     return json(res, { ok: true, entries: [], samples: [], tasks: [], available: false, categories: [], projects: [] })
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
-  return { server, base: `http://127.0.0.1:${server.address().port}`, assets, entries, task, delays, settingsMutations, requests }
+  return { server, base: `http://127.0.0.1:${server.address().port}`, assets, entries, categoryFailures, titleFailures, get categories() { return categories }, task, delays, settingsMutations, requests }
 }

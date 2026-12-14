@@ -3,7 +3,7 @@
  * data access path the panel uses — plain fetch, same origin.
  */
 
-import { CANVAS_API, CANVAS_SKILL_API, CONVERSATION_IMAGE_API, DATA_FOLDER_API, DIAGNOSTICS_API, GALLERY_API, GENERATE_API, HISTORY_API, PROMPT_ENHANCE_API, REVERSE_PROMPT_API, STORAGE_API, TASK_API, TEMPLATE_FAVORITES_API, TEMPLATES_API, UPDATE_API, type PptRunRequest, type PptRuntimeStatus, type ReversePromptRequest, type CanvasAssetRef, type CanvasDocument, type CanvasFilePreview, type CanvasLayerPlan, type CanvasPresencePayload, type CanvasSkillCatalog, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type CanvasSkillRunRequest, type CanvasSkillTask, type CanvasSummary, type DiagnosticEntry, type GenerateRequest, type GenerateResult, type GenerationTask, type GenerationTaskSummary, type HistoryEntry, type HistoryEntryInput, type TemplateCase, type TemplateFavorite, type TemplateListResult, type TemplateRefreshResult, type TemplateSample, type UpdateInfo } from '../protocol.ts'
+import { CANVAS_API, CANVAS_SKILL_API, CONVERSATION_IMAGE_API, DATA_FOLDER_API, DIAGNOSTICS_API, GALLERY_API, GENERATE_API, HISTORY_API, PROMPT_ENHANCE_API, REVERSE_PROMPT_API, STORAGE_API, TASK_API, TEMPLATE_FAVORITES_API, TEMPLATES_API, UPDATE_API, type PptRunRequest, type PptRuntimeStatus, type ReversePromptRequest, type CanvasAssetRef, type CanvasDocument, type CanvasFilePreview, type CanvasLayerPlan, type CanvasPresencePayload, type CanvasSkillCatalog, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type CanvasSkillRunRequest, type CanvasSkillTask, type CanvasSummary, type DiagnosticEntry, type GenerateRequest, type GenerateResult, type GenerationTask, type GenerationTaskSummary, type HistoryCategory, type HistoryEntry, type HistoryEntryInput, type TemplateCase, type TemplateFavorite, type TemplateListResult, type TemplateRefreshResult, type TemplateSample, type UpdateInfo } from '../protocol.ts'
 import { SHARE_API } from '../protocol.ts'
 import type { GalleryContents, GalleryFolderAction, GalleryPlacement } from '../protocol.ts'
 import { activeImageGenLanguage } from './helpers.ts'
@@ -219,6 +219,70 @@ export class ImageGenApi {
   /** Clear the entire history. */
   async historyClear(): Promise<HistoryEntry[]> {
     const response = await fetch(HISTORY_API.clear, { method: 'POST' })
+    const body = await readEnvelope<{ ok: true; entries: HistoryEntry[] }>(response)
+    return body.entries
+  }
+
+  /** List the user-created folders shown above the history list. */
+  async historyCategories(): Promise<HistoryCategory[]> {
+    const response = await fetch(HISTORY_API.categories, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'list' }),
+    })
+    const body = await readEnvelope<{ ok: true; categories: HistoryCategory[] }>(response)
+    return body.categories
+  }
+
+  /** Create a category; the host mints its stable id. */
+  async historyCreateCategory(name: string, parentId: string | null = null): Promise<{ categories: HistoryCategory[]; category: HistoryCategory }> {
+    const response = await fetch(HISTORY_API.categories, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'create', name, parentId }),
+    })
+    const body = await readEnvelope<{ ok: true; categories: HistoryCategory[]; category: HistoryCategory }>(response)
+    return { categories: body.categories, category: body.category }
+  }
+
+  async historyRenameCategory(id: string, name: string): Promise<HistoryCategory[]> {
+    const response = await fetch(HISTORY_API.categories, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'rename', id, name }),
+    })
+    const body = await readEnvelope<{ ok: true; categories: HistoryCategory[] }>(response)
+    return body.categories
+  }
+
+  async historyDeleteCategory(id: string): Promise<{ categories: HistoryCategory[]; entries: HistoryEntry[] }> {
+    const response = await fetch(HISTORY_API.categories, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ op: 'delete', id }),
+    })
+    const body = await readEnvelope<{ ok: true; categories: HistoryCategory[]; entries: HistoryEntry[] }>(response)
+    return { categories: body.categories, entries: body.entries }
+  }
+
+  /** Move history rows into a category, or null to return them to All. */
+  async historyAssignCategories(ids: string[], categoryId: string | null): Promise<HistoryEntry[]> {
+    const response = await fetch(HISTORY_API.assign, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids, categoryId }),
+    })
+    const body = await readEnvelope<{ ok: true; entries: HistoryEntry[] }>(response)
+    return body.entries
+  }
+
+  /** Rename the display title of a whole history group; empty resets to the prompt. */
+  async historyRenameTitle(ids: string[], title: string): Promise<HistoryEntry[]> {
+    const response = await fetch(HISTORY_API.title, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids, title }),
+    })
     const body = await readEnvelope<{ ok: true; entries: HistoryEntry[] }>(response)
     return body.entries
   }

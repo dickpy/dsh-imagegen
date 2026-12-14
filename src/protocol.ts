@@ -191,6 +191,9 @@ export const HISTORY_API = {
   append: '/api/dsh-imagegen/history/append',
   remove: '/api/dsh-imagegen/history/remove',
   clear: '/api/dsh-imagegen/history/clear',
+  categories: '/api/dsh-imagegen/history/categories',
+  assign: '/api/dsh-imagegen/history/assign',
+  title: '/api/dsh-imagegen/history/title',
   image: '/api/dsh-imagegen/history/image',
 } as const
 
@@ -1349,6 +1352,15 @@ export interface IterationMeta {
   threadId?: string
 }
 
+/** One user-created folder in image history. */
+export interface HistoryCategory {
+  id: string
+  name: string
+  createdAt: number
+  /** Parent category for a nested folder; absent means top level. */
+  parentId?: string
+}
+
 export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   refs?: HistoryImageRef[]
   id: string
@@ -1356,6 +1368,8 @@ export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   mode: GenerateMode
   model: string
   prompt: string
+  /** User-edited display title; absent means the prompt is the title. */
+  title?: string
   size: string
   quality: string
   detail: string
@@ -1375,6 +1389,8 @@ export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   comparisonId?: string
   /** Model aliases included in the comparison run. */
   comparisonModels?: string[]
+  /** User-created history category; absent means uncategorized. */
+  categoryId?: string
   canvas?: CanvasTaskMeta
 }
 

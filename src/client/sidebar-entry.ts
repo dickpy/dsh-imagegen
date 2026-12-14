@@ -38,10 +38,9 @@ export const PANEL_ICON_SELECTOR = '[data-dsh-imagegen-panel-icon]'
 export const PANEL_LIST_ATTR = 'data-dsh-imagegen-panel-list'
 
 /**
- * Marks shell chrome the takeover hides: the New Session row. It means
- * "start a conversation", which is the one thing a column owned by image
- * generation has no room for. The top band (window buttons) and the brand row
- * stay — see {@link markTakeoverSurfaces}.
+ * Marks shell chrome the takeover hides: the New Session row, an empty brand
+ * band, and the foot seats (设置 / 更多). The top band (window buttons) and a
+ * real brand row stay — see {@link markTakeoverSurfaces}.
  */
 export const SIDEBAR_CHROME_ATTR = 'data-dsh-imagegen-sidebar-chrome'
 
@@ -160,16 +159,23 @@ const PANEL_ROW_LEAF = 'button, a, [role="button"]'
  */
 function launcherList(root: HTMLElement): HTMLElement | undefined {
   const icon = root.querySelector<HTMLElement>(PANEL_ICON_SELECTOR)
-  if (icon === null) {
-    // No launcher icon yet: a sidebar whose panel list is collapsed into an
-    // overflow menu, or a shell that has not rendered the slot. A named list is
-    // still addressable, and it is the same element the climb would find.
-    return root.querySelector<HTMLElement>('[class*="panelList"]') ?? undefined
-  }
+  // Prefer the shell's named list before climbing. A wide panel entry carries
+  // its own unpin control, so the entry itself holds two row leaves; the climb
+  // below must not mistake that one entry for the list (the other entries and
+  // the More launcher are siblings, not descendants).
+  const named = root.querySelector<HTMLElement>('[class*="panelList"]')
+  if (named !== null && (icon === null || named.contains(icon))) return named
+  // No launcher icon yet: a sidebar whose panel list is collapsed into an
+  // overflow menu, or a shell that has not rendered the slot. A named list is
+  // still addressable, and it is the same element the climb would find.
+  if (icon === null) return undefined
   const row = icon.closest<HTMLElement>(PANEL_ROW_LEAF) ?? icon
   for (let node = row.parentElement; node !== null && node !== root; node = node.parentElement) {
     if (node.matches('[class*="panelList"]')) return node
-    if (node.querySelectorAll(PANEL_ROW_LEAF).length > 1) return node
+    const rows = Array.from(node.querySelectorAll(PANEL_ROW_LEAF)).filter(
+      (element) => !/unpin/i.test(element.getAttribute('class') ?? ''),
+    )
+    if (rows.length > 1) return node
   }
   const fallback = row.parentElement
   return fallback === null || fallback === root ? undefined : fallback
@@ -209,6 +215,28 @@ function markTakeoverSurfaces(root: HTMLElement): void {
   const list = launcherList(root)
   if (list !== undefined && !list.hasAttribute(PANEL_LIST_ATTR)) list.setAttribute(PANEL_LIST_ATTR, '')
 
+  // The foot seats (设置 / 更多 and the footer actions) sit below the workspace
+  // region. The takeover owns the whole column, so they step aside with the
+  // panel list; otherwise the history stops one row short of the bottom edge.
+  // Closing the studio restores the shell's own navigation and foot.
+  const foot = root.querySelector<HTMLElement>('[class*="footArea"]')
+  if (foot !== null && foot.parentElement === root) {
+    if (!foot.hasAttribute(SIDEBAR_CHROME_ATTR)) foot.setAttribute(SIDEBAR_CHROME_ATTR, '')
+  } else {
+    // Skins without a named foot still render the settings slot; mark the
+    // nearest ancestor that is a direct child of the column, never a scroll
+    // wrapper that also carries the history.
+    const settings = root.querySelector<HTMLElement>('[data-slot="sidebar.settings"], [class*="settingsArea"]')
+    let target = settings
+    while (target !== null && target !== root && target.parentElement !== root) {
+      if (target.hasAttribute(SIDEBAR_KEEP_ATTR)) break
+      target = target.parentElement
+    }
+    if (target !== null && target !== root && target.parentElement === root && !target.hasAttribute(SIDEBAR_KEEP_ATTR)) {
+      if (!target.hasAttribute(SIDEBAR_CHROME_ATTR)) target.setAttribute(SIDEBAR_CHROME_ATTR, '')
+    }
+  }
+
   // Some skins leave the logo row as an empty band. Hide that band so the
   // history starts under the window-button strip instead of under a blank
   // rectangle; a row with a real brand stays untouched (#109).
@@ -232,11 +260,13 @@ function markTakeoverSurfaces(root: HTMLElement): void {
   // Hide the row the button lives in (a wrapper's padding would otherwise leave
   // a gap), but never a wrapper that also carries the region chain.
   const region = regionArea(root)
-  const wrapper = button.parentElement
-  const target = wrapper !== null && wrapper !== root && (region === undefined || !wrapper.contains(region))
-    ? wrapper
-    : button
-  if (!target.hasAttribute(SIDEBAR_CHROME_ATTR)) target.setAttribute(SIDEBAR_CHROME_ATTR, '')
+  let target: HTMLElement | null = null
+  for (let node: HTMLElement | null = button; node !== null && node.parentElement !== null && node.parentElement !== root; node = node.parentElement) {
+    if (region !== undefined && node.contains(region)) break
+    target = node.parentElement
+  }
+  const row = target ?? button
+  if (!row.hasAttribute(SIDEBAR_CHROME_ATTR)) row.setAttribute(SIDEBAR_CHROME_ATTR, '')
 }
 
 /**
