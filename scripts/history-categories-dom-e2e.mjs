@@ -61,6 +61,9 @@ try {
   await page.waitFor(() => page.document.querySelector('[data-history-category-new]'), 'the asset manager section renders')
   assert.equal(page.document.querySelector('[data-history-categories-toggle]'), null, 'the 素材管理 header has no expand arrow')
   assert.match(page.document.querySelector('[data-history-categories]')?.textContent ?? '', /素材管理|Asset manager|Менеджер/, 'the section is labelled')
+  const categoryList = page.document.querySelector('[data-history-category-list]')
+  assert.ok(categoryList.firstElementChild?.querySelector('[data-history-category-uncategorized]'), 'uncategorized sits above All')
+  assert.ok(categoryList.children[1]?.querySelector('[data-history-category-all]'), 'All follows uncategorized')
 
   // Root category.
   page.click(page.document.querySelector('[data-history-category-new]'))
@@ -71,34 +74,35 @@ try {
   await page.waitFor(() => page.document.querySelector('[data-history-category="cat-1"]'), 'the root category is created')
   const rootRow = page.document.querySelector('[data-history-category="cat-1"]').parentElement
   assert.equal(rootRow.getAttribute('data-depth'), '0')
-  const rootCaret = rootRow.querySelector('[data-history-category-caret]')
-  assert.equal(rootCaret?.getAttribute('aria-expanded'), 'false', 'an empty category has a visible expand control')
+  assert.equal(rootRow.querySelector('[data-history-category-caret]'), null, 'a leaf category has no expand control')
   assert.ok(page.document.querySelectorAll('[data-dsh-imagegen-history-main]').length > 0, 'history cards stay visible after creating a category')
 
   // Select the root and create a child under it.
-  page.click(rootCaret)
+  page.click(page.document.querySelector('[data-history-category="cat-1"]'))
   await page.waitFor(() => page.document.querySelector('[data-history-category="cat-1"]').closest('[data-active]') !== null, 'the root category is selected')
   page.click(page.document.querySelector('[data-history-category-new]'))
   await page.waitFor(() => page.document.querySelector('[data-history-category-draft] input'), 'the child-category input appears')
-  assert.match(page.document.querySelector('[data-history-category-draft]')?.textContent ?? '', /角色/, 'the draft names its parent')
   const childDraft = page.document.querySelector('[data-history-category-draft]')
+  assert.ok(rootRow.nextElementSibling === childDraft, 'the child draft sits directly under its parent')
+  assert.equal(childDraft.style.paddingLeft, '0px', 'the child draft shares its parent row indent')
+  assert.equal(childDraft.querySelector('svg').getBoundingClientRect().left, rootRow.querySelector('svg').getBoundingClientRect().left, 'the draft folder icon lines up with the parent icon')
   page.setInput(childDraft.querySelector('input'), '子类')
   page.submit(childDraft)
   await page.waitFor(() => page.document.querySelector('[data-history-category="cat-2"]'), 'the child category is created')
   const childRow = page.document.querySelector('[data-history-category="cat-2"]').parentElement
   assert.equal(childRow.getAttribute('data-depth'), '1', 'the child is indented under its parent')
-  assert.equal(rootCaret.getAttribute('aria-expanded'), 'true', 'the parent shows its child by default')
+  assert.equal(page.document.querySelector('[data-history-category="cat-1"]').parentElement.querySelector('[data-history-category-caret]').getAttribute('aria-expanded'), 'true', 'the parent shows its child by default')
 
   entries[1].categoryId = 'cat-1'
   entries[2].categoryId = 'cat-2'
   entries[0].comparisonId = 'category-filter-group'
-  entries[0].comparisonModels = ['gpt-image-2', 'other-model']
+  entries[0].comparisonModels = ['gpt-image-2', 'other-model', 'comparison-only-alias']
   entries[1].comparisonId = 'category-filter-group'
   entries[1].comparisonModels = ['model-in-category', 'other-model']
   entries[2].comparisonId = 'category-filter-group'
-  entries[2].comparisonModels = ['other-model']
+  entries[2].comparisonModels = ['model-other']
   entries[1].model = 'model-in-category'
-  entries[2].model = 'other-model'
+  entries[2].model = 'model-other'
   entries[1].size = '4:3'
   entries[2].size = '16:9'
   page.dom.window.close()
@@ -122,7 +126,7 @@ try {
   await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"][title="other-model"]'), 'the model menu opens')
   filteredPage.click(filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"][title="other-model"]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 1, 'model filtering keeps only the matching child record')
-  assert.match(filteredPage.document.querySelector('[data-dsh-imagegen-history-main]').textContent, /History edit/, 'only the matching child model remains')
+  assert.match(filteredPage.document.querySelector('[data-dsh-imagegen-history-main]').textContent, /History text-b/, 'only the matching child model remains')
   filteredPage.click(filteredPage.document.querySelector('button[data-dsh-select][aria-label="模型筛选"]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'), 'the model menu opens')
   filteredPage.click(filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'))
@@ -137,6 +141,21 @@ try {
   filteredPage.click(filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'))
   filteredPage.click(filteredPage.document.querySelector('[data-history-category-all]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 3, 'All shows the three filtered groups')
+  filteredPage.click(filteredPage.document.querySelector('button[data-dsh-select][aria-label="模型筛选"]'))
+  await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"][title="comparison-only-alias"]'), 'the comparison-only alias is filterable')
+  filteredPage.click(filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"][title="comparison-only-alias"]'))
+  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 1, 'a comparisonModels alias keeps its group')
+  assert.match(filteredPage.document.querySelector('[data-dsh-imagegen-history-main]').textContent, /History text-a/, 'the alias filter keeps the comparison entry')
+  filteredPage.click(filteredPage.document.querySelector('button[data-dsh-select][aria-label="模型筛选"]'))
+  await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'), 'the model menu opens')
+  filteredPage.click(filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'))
+  filteredPage.setInput(filteredPage.document.querySelector('[data-history-search]'), 'comparison-only-alias')
+  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 1, 'search keeps a comparisonModels alias')
+  assert.match(filteredPage.document.querySelector('[data-dsh-imagegen-history-main]').textContent, /History text-a/, 'the alias search keeps the comparison entry')
+  filteredPage.setInput(filteredPage.document.querySelector('[data-history-search]'), '')
+  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 3, 'clearing the alias search restores the groups')
+  // Let the menu-close microtasks settle before the jsdom window is torn down.
+  await new Promise(resolve => setTimeout(resolve, 500))
   filteredPage.dom.window.close()
   delete entries[0].comparisonId
   delete entries[0].comparisonModels
@@ -177,14 +196,11 @@ try {
   await mutationPage.waitFor(() => mutationPage.document.querySelector('[data-history-category="cat-2"]').closest('[data-active]') !== null, 'dropping switches to the child category')
   await mutationPage.waitFor(() => mutationPage.document.querySelector('[data-history-category="cat-1"]')?.textContent?.includes('3'), 'the parent count includes the child subtree')
   assert.ok(mutationPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length > 0, 'the assigned card stays visible in the child')
-  const leafCaret = childRowLive.querySelector('[data-history-category-caret]')
-  assert.equal(leafCaret?.getAttribute('aria-expanded'), 'true', 'the category with images is expanded after the drop')
-  mutationPage.click(leafCaret)
+  assert.equal(childRowLive.querySelector('[data-history-category-caret]'), null, 'a leaf category has no expand control')
+  mutationPage.click(mutationPage.document.querySelector('[data-history-category-all]'))
   await mutationPage.waitFor(() => mutationPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 5, 'closing the leaf restores All')
-  assert.equal(leafCaret.getAttribute('aria-expanded'), 'false', 'closing the leaf collapses it')
-  mutationPage.click(leafCaret)
+  mutationPage.click(mutationPage.document.querySelector('[data-history-category="cat-2"]'))
   await mutationPage.waitFor(() => mutationPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 2, 'opening the leaf shows its assigned card')
-  assert.equal(leafCaret.getAttribute('aria-expanded'), 'true', 'opening the leaf expands it')
 
   // F2 on the selected child starts rename.
   mutationPage.click(mutationPage.document.querySelector('[data-history-category="cat-2"]'))
@@ -298,6 +314,37 @@ try {
   assert.equal(mutationPage.document.querySelector('[data-history-category-all]').textContent?.includes('6'), true, 'the All count keeps every image')
   assert.deepEqual(mutationPage.errors, [])
   mutationPage.dom.window.close()
+
+  // A filter that narrows a comparison group must not narrow its mutations.
+  const post = async (path, body) => {
+    const response = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    return await response.json()
+  }
+  const actionCategory = await post('/api/dsh-imagegen/history/categories', { op: 'create', name: '动作保护一' })
+  const actionTarget = await post('/api/dsh-imagegen/history/categories', { op: 'create', name: '动作保护二' })
+  const actionA = actionCategory.category.id
+  const actionB = actionTarget.category.id
+  for (const [id, model, offset] of [['action-a', 'action-model-a', 1], ['action-b', 'action-model-b', 2], ['action-c', 'action-model-c', 3]]) {
+    entries.push({ ...entries[0], id, prompt: `Action ${id}`, model, comparisonId: 'action-filter-group', comparisonModels: ['action-model-a', 'action-model-b', 'action-model-c'], createdAt: entries[0].createdAt + offset, categoryId: undefined, title: undefined })
+  }
+  await post('/api/dsh-imagegen/history/assign', { ids: ['action-a', 'action-b'], categoryId: actionA })
+  const actionPage = await openPage()
+  await actionPage.waitFor(() => actionPage.document.querySelector(`[data-history-category="${actionA}"]`), 'the action category renders')
+  actionPage.click(actionPage.document.querySelector(`[data-history-category="${actionA}"]`))
+  actionPage.click(actionPage.document.querySelector('button[data-dsh-select][aria-label="模型筛选"]'))
+  await actionPage.waitFor(() => actionPage.document.querySelector('[data-dsh-select-menu] [role="option"][title="action-model-b"]'), 'the action model is filterable')
+  actionPage.click(actionPage.document.querySelector('[data-dsh-select-menu] [role="option"][title="action-model-b"]'))
+  await actionPage.waitFor(() => actionPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 1, 'the action filter narrows the comparison group')
+  actionPage.click(actionPage.document.querySelector('[data-history-actions-toggle]'))
+  await actionPage.waitFor(() => actionPage.document.querySelector(`[data-history-assign-category="${actionB}"]`), 'the assign menu opens')
+  actionPage.click(actionPage.document.querySelector(`[data-history-assign-category="${actionB}"]`))
+  await actionPage.waitFor(() => ['action-a', 'action-b', 'action-c'].every(id => entries.find(entry => entry.id === id)?.categoryId === actionB), 'a narrowed comparison group mutates all of its entries')
+  assert.deepEqual(actionPage.errors, [])
+  // Let the assignment response and React microtasks settle before tearing the
+  // jsdom window down; closing while a queued update is pending throws inside
+  // jsdom's queueMicrotask reporter.
+  await new Promise(resolve => setTimeout(resolve, 500))
+  actionPage.dom.window.close()
   console.log('PASS history categories DOM E2E: fixed header, nested carets, drag-assign, subtree counts, F2 rename and delete without deleting images')
 } finally {
   await new Promise(resolve => server.close(resolve))

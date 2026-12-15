@@ -13,7 +13,7 @@ import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, MAX_EDIT_REFERENC
 import { randomUUID } from 'node:crypto'
 import { pickImageMetadata } from './image-metadata.ts'
 import path from 'node:path'
-import type { GenerateMode, HistoryCategory, HistoryEntry, HistoryEntryInput } from './protocol.ts'
+import { HISTORY_CATEGORY_MAX_DEPTH, type GenerateMode, type HistoryCategory, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
 import { notifyImageSaved } from './storage-sync.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 
@@ -224,6 +224,24 @@ function isStoredCategory(value: unknown): value is HistoryCategory {
     && (category.parentId === undefined || typeof category.parentId === 'string')
 }
 
+/** Resolve a category's zero-based depth; undefined means a broken chain. */
+function categoryDepth(categories: HistoryCategory[], id: string): number | undefined {
+  const byId = new Map(categories.map(category => [category.id, category]))
+  const seen = new Set<string>()
+  let current: string | undefined = id
+  let depth = 0
+  while (current !== undefined) {
+    if (seen.has(current)) return undefined
+    seen.add(current)
+    const category = byId.get(current)
+    if (category === undefined) return undefined
+    if (category.parentId === undefined) return depth
+    current = category.parentId
+    depth += 1
+  }
+  return undefined
+}
+
 /** Remove one entry's image files (best effort). */
 async function removeEntryFiles(root: string, entry: StoredEntry): Promise<void> {
   for (const ref of entry.refs ?? []) {
@@ -294,8 +312,12 @@ export async function createHistoryCategory(name: string, parentId?: string | nu
     if (clean === '') throw new Error('category name is required')
     if (clean.length > 64) throw new Error('category name is too long')
     const parent = parentId ?? undefined
-    if (parent !== undefined && !categories.some(category => category.id === parent)) {
-      throw new Error('parent category not found')
+    if (parent !== undefined) {
+      const parentDepth = categoryDepth(categories, parent)
+      if (parentDepth === undefined) throw new Error('parent category not found')
+      if (parentDepth >= HISTORY_CATEGORY_MAX_DEPTH) {
+        throw new Error(`category nesting is limited to ${HISTORY_CATEGORY_MAX_DEPTH + 1} levels`)
+      }
     }
     const category: HistoryCategory = { id: randomUUID(), name: clean, createdAt: Date.now(), ...parent === undefined ? {} : { parentId: parent } }
     const next = [...categories, category]
@@ -341,8 +363,19 @@ export async function deleteHistoryCategory(id: string): Promise<{ categories: H
       const { categoryId: _removed, ...rest } = entry
       return rest
     })
-    if (nextCategories.length !== categories.length) await writeCategories(root, nextCategories)
-    if (changed) await writeIndex(root, nextEntries)
+    // Write the index first so a failed categories write can roll the entries
+    // back; the reverse order leaves history rows pointing at a deleted folder.
+    let wroteIndex = false
+    try {
+      if (changed) {
+        await writeIndex(root, nextEntries)
+        wroteIndex = true
+      }
+      if (nextCategories.length !== categories.length) await writeCategories(root, nextCategories)
+    } catch (error) {
+      if (wroteIndex) await writeIndex(root, entries).catch(() => {})
+      throw error
+    }
     return { categories: nextCategories, entries: nextEntries.map(toWire) }
   })
 }

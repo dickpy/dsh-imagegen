@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test, { after, mock } from 'node:test'
 import { setImageDataRoot } from '../src/image-storage-path.ts'
+import { HISTORY_CATEGORY_MAX_DEPTH } from '../src/protocol.ts'
 import {
   appendHistory,
   assignHistoryCategory,
@@ -82,6 +83,15 @@ test('an unknown category is rejected instead of creating an orphan assignment',
   assert.equal((await listHistory())[0].categoryId, undefined)
 })
 
+test('category nesting stops at the supported depth', async () => {
+  let parent
+  for (let depth = 0; depth <= HISTORY_CATEGORY_MAX_DEPTH; depth += 1) {
+    const created = await createHistoryCategory(`深度${depth}`, parent)
+    parent = created.category.id
+  }
+  await assert.rejects(createHistoryCategory('过深', parent), /nesting is limited/)
+})
+
 test('a corrupt categories file is read-failed without being overwritten', async () => {
   const file = path.join(root, 'categories.json')
   await fs.writeFile(file, '{not json', 'utf8')
@@ -97,9 +107,10 @@ test('a failed category deletion leaves history assignments and the catalog unch
   const categoriesPath = path.join(root, 'categories.json')
   const beforeIndex = await fs.readFile(indexFile)
   const beforeCategories = await fs.readFile(categoriesPath)
+  const originalRename = fs.rename.bind(fs)
   const rename = mock.method(fs, 'rename', async (from, to) => {
     if (to === categoriesPath) throw new Error('injected categories rename failure')
-    return rename.original(from, to)
+    return originalRename(from, to)
   })
   try {
     await assert.rejects(deleteHistoryCategory(category.category.id), /injected categories rename failure/)
@@ -108,6 +119,28 @@ test('a failed category deletion leaves history assignments and the catalog unch
   }
   assert.deepEqual(await fs.readFile(indexFile), beforeIndex)
   assert.deepEqual(await fs.readFile(categoriesPath), beforeCategories)
+  assert.equal((await listHistory())[0].categoryId, category.category.id)
+  assert.ok((await listHistoryCategories()).some(item => item.id === category.category.id))
+})
+
+test('an index write failure does not orphan history assignments', async () => {
+  await fs.rm(path.join(root, 'categories.json'), { force: true })
+  const category = await createHistoryCategory('索引保护')
+  await assignHistoryCategory(['entry-1'], category.category.id)
+  const indexFile = path.join(root, 'index.json')
+  const beforeIndex = await fs.readFile(indexFile)
+  const beforeCategories = await fs.readFile(path.join(root, 'categories.json'))
+  const rename = mock.method(fs, 'rename', async (from, to) => {
+    if (to === indexFile) throw new Error('injected index rename failure')
+    return rename.original(from, to)
+  })
+  try {
+    await assert.rejects(deleteHistoryCategory(category.category.id), /injected index rename failure/)
+  } finally {
+    rename.mock.restore()
+  }
+  assert.deepEqual(await fs.readFile(indexFile), beforeIndex)
+  assert.deepEqual(await fs.readFile(path.join(root, 'categories.json')), beforeCategories)
   assert.equal((await listHistory())[0].categoryId, category.category.id)
   assert.ok((await listHistoryCategories()).some(item => item.id === category.category.id))
 })

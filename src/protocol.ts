@@ -1361,6 +1361,9 @@ export interface HistoryCategory {
   parentId?: string
 }
 
+/** Maximum zero-based nesting depth for a history category. */
+export const HISTORY_CATEGORY_MAX_DEPTH = 3
+
 export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   refs?: HistoryImageRef[]
   id: string
