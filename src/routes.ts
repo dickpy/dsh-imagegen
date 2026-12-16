@@ -25,7 +25,7 @@ import { PromptConfigError, enhancePrompt, listImageModels, listPromptModels, po
 import { analyzeLayers, MAX_LAYER_IMAGE_BYTES } from './layer-analyzer.ts'
 import { normalizeImageModels } from './image-models.ts'
 import { ImageGenerationRuntime, type ChannelsView } from './generation-runtime.ts'
-import { appendHistory, clearHistory, listHistory, readHistoryImage, removeHistory, removeHistoryMany } from './history-store.ts'
+import { appendHistory, assignHistoryCategory, clearHistory, createHistoryCategory, deleteHistoryCategory, listHistory, listHistoryCategories, readHistoryImage, removeHistory, removeHistoryMany, renameHistoryCategory, renameHistoryTitle } from './history-store.ts'
 import type { CanvasPresence } from './canvas-presence.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 import { appendGallery, clearGallery, GalleryFolderError, listGallery, listGalleryContents, readGalleryImage, removeGallery, updateGalleryFolders, updateGalleryTags } from './gallery-store.ts'
@@ -38,7 +38,7 @@ import { testStorage, type StorageSyncConfig } from './storage-sync.ts'
 import { checkForUpdate, CURRENT_VERSION, installUpdate, updateInstallTarget, type UpdateHostContext } from './updater.ts'
 import { IMAGE_PRESETS } from './presets.ts'
 import { clearDiagnostics, listDiagnostics } from './diagnostics-store.ts'
-import { AGENT_IMAGE_API, CANVAS_API, CANVAS_SKILL_API, CLIENT_BOOT_API, CONVERSATION_IMAGE_API, DATA_FOLDER_API, DEFAULT_TEMPLATE_SOURCE_ID, DIAGNOSTICS_API, GALLERY_API, GENERATE_API, HISTORY_API, IMAGEGEN_SETTINGS_NAMESPACE, IMAGE_MODEL_API, PRESETS_API, PROMPT_ENHANCE_API, REVERSE_PROMPT_API, SETTINGS_API, STORAGE_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, TASK_API, TEMPLATE_FAVORITES_API, TEMPLATES_API, UPDATE_API, USAGE_API, isChannelProtocolPreference, isTemplateSourceId, type PptRunRequest, type PptRuntimeStatus, type ReversePromptRequest, type ReversePromptResult, type CanvasAssetRef, type CanvasDocument, type CanvasSkillCatalog, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type CanvasSkillRunRequest, type CanvasSkillTask, type GeneratedImage, type GenerateRequest, type HistoryEntry, type HistoryEntryInput, type ModelMapping, type PresetProviderView, type TemplateFavorite, type TemplateListResult, type TemplateRefreshResult, type TemplateSample } from './protocol.ts'
+import { AGENT_IMAGE_API, CANVAS_API, CANVAS_SKILL_API, CLIENT_BOOT_API, CONVERSATION_IMAGE_API, DATA_FOLDER_API, DEFAULT_TEMPLATE_SOURCE_ID, DIAGNOSTICS_API, GALLERY_API, GENERATE_API, HISTORY_API, IMAGEGEN_SETTINGS_NAMESPACE, IMAGE_MODEL_API, PRESETS_API, PROMPT_ENHANCE_API, REVERSE_PROMPT_API, SETTINGS_API, STORAGE_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, TASK_API, TEMPLATE_FAVORITES_API, TEMPLATES_API, UPDATE_API, USAGE_API, isChannelProtocolPreference, isTemplateSourceId, type PptRunRequest, type PptRuntimeStatus, type ReversePromptRequest, type ReversePromptResult, type CanvasAssetRef, type CanvasDocument, type CanvasSkillCatalog, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type CanvasSkillRunRequest, type CanvasSkillTask, type GeneratedImage, type GenerateRequest, type HistoryCategory, type HistoryEntry, type HistoryEntryInput, type ModelMapping, type PresetProviderView, type TemplateFavorite, type TemplateListResult, type TemplateRefreshResult, type TemplateSample } from './protocol.ts'
 
 /** Cap on JSON request bodies (settings ops and generate payloads are small). */
 const MAX_JSON_BODY_BYTES = 24 * 1024 * 1024
@@ -140,6 +140,12 @@ export interface ImageGenRoutesDeps {
     remove: (id: string) => Promise<HistoryEntry[]>
     removeMany: (ids: readonly string[]) => Promise<HistoryEntry[]>
     clear: () => Promise<HistoryEntry[]>
+    categories?: () => Promise<HistoryCategory[]>
+    createCategory?: (name: string, parentId?: string | null) => Promise<{ categories: HistoryCategory[]; category: HistoryCategory }>
+    renameCategory?: (id: string, name: string) => Promise<HistoryCategory[]>
+    deleteCategory?: (id: string) => Promise<{ categories: HistoryCategory[]; entries: HistoryEntry[] }>
+    assignCategory?: (ids: string[], categoryId: string | null) => Promise<HistoryEntry[]>
+    renameTitle?: (ids: string[], title: string) => Promise<HistoryEntry[]>
     readImage: (file: string) => Promise<{ data: Buffer; mime: string } | undefined>
   }
   /** Overrideable gallery backend, primarily for host integration tests. */
@@ -385,6 +391,7 @@ function parseGenerateRequest(body: Record<string, unknown>): GenerateRequest | 
     ...Array.isArray(body.images)
       ? { images: body.images.filter((item): item is string => typeof item === 'string' && item !== '') }
       : {},
+    ...typeof body.categoryId === 'string' && body.categoryId.trim() !== '' && body.categoryId.length <= 200 ? { categoryId: body.categoryId.trim() } : {},
     ...typeof body.parentId === 'string' && body.parentId.length <= 200 ? { parentId: body.parentId } : {},
     ...Number.isInteger(body.parentImageIndex) && Number(body.parentImageIndex) >= 0 ? { parentImageIndex: Number(body.parentImageIndex) } : {},
     ...typeof body.refName === 'string' && body.refName !== '' ? { refName: body.refName } : {},
@@ -492,6 +499,7 @@ function parseHistoryEntryInput(body: Record<string, unknown>): HistoryEntryInpu
     n: entry.n,
     images,
     ...typeof entry.refName === 'string' ? { refName: entry.refName } : {},
+    ...typeof entry.categoryId === 'string' && entry.categoryId !== '' ? { categoryId: entry.categoryId } : {},
     ...typeof entry.channelId === 'string' ? { channelId: entry.channelId } : {},
     ...typeof entry.channel === 'string' ? { channel: entry.channel } : {},
     ...typeof entry.comparisonId === 'string' ? { comparisonId: entry.comparisonId } : {},
@@ -601,8 +609,20 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
     remove: removeHistory,
     removeMany: removeHistoryMany,
     clear: clearHistory,
+    categories: listHistoryCategories,
+    createCategory: createHistoryCategory,
+    renameCategory: renameHistoryCategory,
+    deleteCategory: deleteHistoryCategory,
+    assignCategory: assignHistoryCategory,
+    renameTitle: renameHistoryTitle,
     readImage: readHistoryImage,
   }
+  const listCategories = history.categories ?? listHistoryCategories
+  const createCategory = history.createCategory ?? createHistoryCategory
+  const renameCategory = history.renameCategory ?? renameHistoryCategory
+  const deleteCategory = history.deleteCategory ?? deleteHistoryCategory
+  const assignCategory = history.assignCategory ?? assignHistoryCategory
+  const renameTitle = history.renameTitle ?? renameHistoryTitle
   const gallery: NonNullable<ImageGenRoutesDeps['gallery']> = deps.gallery ?? {
     list: listGallery,
     listContents: listGalleryContents,
@@ -1185,6 +1205,114 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           writeJson(res, 200, { ok: true, entries: await history.list() })
         } catch (error) {
           writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
+        }
+      },
+    },
+    // ------------------------------------------------ history categories
+    {
+      kind: 'exact',
+      path: HISTORY_API.categories,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'unreadable JSON body' })
+          return
+        }
+        const op = typeof body.op === 'string' ? body.op : ''
+        const name = typeof body.name === 'string' ? body.name.trim() : ''
+        const id = typeof body.id === 'string' ? body.id : ''
+        const parentId = body.parentId === null || body.parentId === undefined
+          ? undefined
+          : typeof body.parentId === 'string' && body.parentId !== '' ? body.parentId : false
+        if (op !== 'list' && name !== '' && name.length > 64) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'category name is too long' })
+          return
+        }
+        try {
+          if (op === 'list') {
+            writeJson(res, 200, { ok: true, categories: await listCategories() })
+            return
+          }
+          if (op === 'create') {
+            if (name === '') {
+              writeJson(res, 200, { ok: false, code: 'bad-request', message: 'category name is required' })
+              return
+            }
+            if (parentId === false) {
+              writeJson(res, 200, { ok: false, code: 'bad-request', message: 'parent category id is invalid' })
+              return
+            }
+            writeJson(res, 200, { ok: true, ...await createCategory(name, parentId) })
+            return
+          }
+          if (op === 'rename') {
+            if (id === '' || name === '') {
+              writeJson(res, 200, { ok: false, code: 'bad-request', message: 'category id and name are required' })
+              return
+            }
+            writeJson(res, 200, { ok: true, categories: await renameCategory(id, name) })
+            return
+          }
+          if (op === 'delete') {
+            if (id === '') {
+              writeJson(res, 200, { ok: false, code: 'bad-request', message: 'category id is required' })
+              return
+            }
+            writeJson(res, 200, { ok: true, ...await deleteCategory(id) })
+            return
+          }
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'unknown category operation' })
+        } catch (error) {
+          writeJson(res, 200, { ok: false, code: 'history-category-failed', message: messageOf(error) })
+        }
+      },
+    },
+    // ------------------------------------------------- history categorization
+    {
+      kind: 'exact',
+      path: HISTORY_API.assign,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'unreadable JSON body' })
+          return
+        }
+        const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string' && id !== '') : []
+        const categoryId = body.categoryId === null ? null : typeof body.categoryId === 'string' && body.categoryId !== '' ? body.categoryId : undefined
+        if (ids.length === 0 || ids.length > 500 || categoryId === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'a non-empty id list and a valid category are required' })
+          return
+        }
+        try {
+          writeJson(res, 200, { ok: true, entries: await assignCategory(ids, categoryId) })
+        } catch (error) {
+          writeJson(res, 200, { ok: false, code: 'history-category-failed', message: messageOf(error) })
+        }
+      },
+    },
+    // -------------------------------------------------- history title rename
+    {
+      kind: 'exact',
+      path: HISTORY_API.title,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        const body = await readJsonBody(req)
+        if (body === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'unreadable JSON body' })
+          return
+        }
+        const ids = Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string' && id !== '') : []
+        const title = typeof body.title === 'string' ? body.title.trim() : undefined
+        if (ids.length === 0 || ids.length > 500 || title === undefined || title.length > 200) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'a non-empty id list and a title are required' })
+          return
+        }
+        try {
+          writeJson(res, 200, { ok: true, entries: await renameTitle(ids, title) })
+        } catch (error) {
+          writeJson(res, 200, { ok: false, code: 'history-title-failed', message: messageOf(error) })
         }
       },
     },

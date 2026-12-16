@@ -299,9 +299,30 @@ html[data-dsh-imagegen-active] .sidebarHistoryHost {
    untouched, so skins with custom sidebar layouts keep their geometry (#107). */
 html[data-dsh-imagegen-sidebar-takeover] .sidebarHistoryHost {
   /* The takeover header should start at the top of the shell's region; the
-     brand/window band above it belongs to the host, not to this panel. */
+     brand/window band above it belongs to the host, not to this panel. The
+     foot seats step aside in takeover too (sidebar-entry marks them), so the
+     history meets the column's bottom edge instead of stopping above a row
+     of host chrome. */
   padding-top: 0;
+  padding-bottom: 0;
   animation: dshHistorySlideIn 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Windows keeps the native 应用 / 编辑 menu in the window caption, outside the
+   web content. The column's own 6px vertical padding would still show as a
+   dark band between that caption and the history; the takeover owns the whole
+   content box, so drop it. Scoped to the Windows titlebar: on macOS the top
+   strip carries the traffic-light clearance and keeps its inset. */
+html[data-windows-titlebar][data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-sidebar-root] {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+/* The scroll wrappers keep the shell's spacing from the New Session row. That
+   row is hidden in takeover, so its gap would become an empty band under the
+   caption; keep the first kept child against the top edge. */
+html[data-windows-titlebar][data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-sidebar-root] > [data-dsh-imagegen-sidebar-keep] {
+  margin-top: 0;
 }
 
 @keyframes dshHistorySlideIn {
@@ -338,6 +359,23 @@ html[data-dsh-imagegen-sidebar-takeover] .sidebarHistoryHost {
 html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-panel-list],
 html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-sidebar-chrome] {
   display: none !important;
+}
+
+/* The Windows sidebar toggle is a fixed child of the empty brand row. Hiding
+   that row to collapse the empty band took the only collapse/expand control
+   with it; collapse the box instead, keep the control, and lift it above the
+   history surface that now starts at the content edge. */
+html[data-windows-titlebar][data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-sidebar-chrome][class*='logoRow'] {
+  display: block !important;
+  height: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: visible !important;
+}
+
+html[data-windows-titlebar][data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-sidebar-root] [data-sidebar-toggle] {
+  z-index: 80 !important;
 }
 
 /* A grid-based skin (Islands) keeps its leading rows even when the brand row
@@ -1210,7 +1248,7 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
 
@@ -1223,6 +1261,324 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   border: 1px solid var(--dsw-alias-border-l1);
   border-radius: 8px;
   background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+}
+
+/* --- history categories (asset folders) -------------------------------------- */
+
+.historyCategories {
+  flex: none;
+  margin: 0 -2px 2px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.historyCategoriesHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.historyCategoriesTitle,
+.historyCategoryNew {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding: 0 4px;
+  border-radius: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.historyCategoriesTitle {
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  font-weight: 600;
+}
+
+.historyCategoryNew {
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.historyCategoryNew:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.historyCategoriesTitle svg,
+.historyCategoryNew svg {
+  flex: none;
+}
+
+.historyCategoryFilters {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0 0 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1);
+}
+
+.historyCategoryFilters .historyCategoryPick {
+  gap: 4px;
+  font-size: 14.4px;
+  font-weight: 600;
+}
+
+.historyCategoryFilters .historyCategoryCount {
+  font-size: 13.2px;
+}
+
+.historyCategoryCaret svg,
+.historyCategoryPick > svg {
+  width: 15.6px;
+  height: 15.6px;
+}
+
+@container (max-width: 200px) {
+  .historyCategoryFilters .historyCategoryPick {
+    padding-inline: 1px;
+    gap: 2px;
+  }
+}
+
+@media (max-height: 820px) {
+  .historyCategoriesList:has(> .historyCategoryEmpty) {
+    display: none;
+  }
+
+  .historyCategoryFilters {
+    margin-bottom: 0;
+    padding-bottom: 0;
+  }
+
+  .historyCategories .historyCategoriesHeader {
+    padding-block: 1px;
+  }
+
+}
+
+.historyCategoriesList {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 8px;
+}
+
+.historyCategoryRow {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-height: 30px;
+  border-radius: 7px;
+}
+
+.historyCategoryCaret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 16px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.historyCategoryCaret:disabled {
+  opacity: .45;
+  cursor: default;
+}
+
+.historyCategoryCaret:hover:not(:disabled) {
+  color: var(--dsw-alias-label-primary);
+}
+
+.historyCategoryRow[data-active] > .historyCategoryCaret {
+  color: var(--dsw-alias-label-primary);
+  filter: contrast(2);
+  opacity: 1;
+}
+
+.historyCategoryRow[data-active] > .historyCategoryPick {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+}
+
+.historyCategoryRow[data-drop] {
+  outline: 1px dashed var(--dsw-alias-brand-primary);
+  outline-offset: -1px;
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.historyCategoryPick {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 30px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.historyCategoryPick:hover {
+  background: var(--dsw-alias-bg-layer-2);
+}
+
+.historyCategoryRename {
+  cursor: text;
+  gap: 6px;
+}
+
+.historyCategoryRename input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  margin: 0;
+  padding: 0 6px;
+  border: 1px solid var(--dsw-alias-brand-primary);
+  border-radius: 5px;
+  background: var(--dsw-alias-bg-base);
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+
+.historyCategoryPick svg {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.historyCategoryName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.historyCategoryCount {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding-right: 0;
+}
+
+
+.historyCategoryCaret[aria-expanded="true"] svg {
+  transform: rotate(90deg);
+}
+
+@keyframes revealCategory {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .historyCategoryCaret svg {
+    transition: transform 160ms ease-out;
+  }
+
+  .historyCategoryReveal {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    animation: revealCategory 180ms cubic-bezier(.22, .68, .32, 1);
+  }
+}
+
+.historyCategoryCards {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 2px 2px 6px;
+}
+
+.historyCategoryActions {
+  display: inline-flex;
+  flex: none;
+}
+
+.historyCategoryActions button,
+.historyCategoryRename button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.historyCategoryActions button:hover,
+.historyCategoryRename button:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.historyCategoryActions button[data-danger]:hover {
+  color: var(--dsw-alias-label-error);
+}
+
+.historyCategoryRename button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.historyCategoryDraftPick button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.historyCategoryDraftPick button:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.historyCategoryDraftPick button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.historyCategoryEmpty {
+  padding: 3px 8px 5px;
   color: var(--dsw-alias-label-secondary);
   font-size: 11px;
 }
@@ -1251,6 +1607,26 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 
 .historyBulkBar button:disabled { opacity: 0.45; cursor: default; }
 .historyBulkBar button[data-danger]:not(:disabled) { color: #b33535; border-color: color-mix(in srgb, #b33535 42%, var(--dsw-alias-border-l2)); }
+
+.historyCategoryError {
+  flex: none;
+  padding: 4px 10px 5px;
+  color: var(--dsw-alias-label-error);
+  font-size: 11px;
+}
+
+.historyCategoryNew:focus-visible,
+.historyCategoryCaret:focus-visible,
+.historyCategoryPick:focus-visible,
+.historyCategoryActions button:focus-visible,
+.historyCategoryRename input:focus-visible,
+.historyCategoryRename button:focus-visible,
+.historyTitleEdit input:focus-visible,
+.historyTitleEdit button:focus-visible,
+.historyMain:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 1px;
+}
 
 .historySearch,
 .historyFilters [data-dsh-select],
@@ -1310,6 +1686,8 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 }
 
 .historyList {
+  container-type: inline-size;
+  scrollbar-gutter: stable;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -1402,9 +1780,10 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 }
 
 .historyItem {
+  --history-thumb-size: 56px;
   position: relative;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding: 8px;
   border: 1px solid var(--dsw-alias-border-l1);
@@ -1417,6 +1796,14 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   border-color: var(--dsw-alias-border-l2);
 }
 
+.historyItem[data-dragging] {
+  opacity: 0.45;
+}
+
+.historyItem[draggable='true'] {
+  cursor: grab;
+}
+
 /* The one record currently loaded into the studio. Tinted background + ring, so
    it reads as "loaded", not merely hovered (#68). */
 .historyItem[data-active] {
@@ -1426,8 +1813,9 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 }
 
 .historyMain {
+  grid-area: 1 / 1;
   display: flex;
-  gap: 8px;
+  gap: 6px;
   align-items: flex-start;
   padding: 0;
   background: transparent;
@@ -1440,7 +1828,6 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 }
 
 .historyItem[data-selecting] .historyMain { padding-left: 24px; }
-.historyItem[data-has-versions] .historyMain { padding-right: 20px; }
 
 .historyCheck {
   position: absolute;
@@ -1454,53 +1841,23 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   cursor: pointer;
 }
 
-.historyExpand {
-  position: absolute;
-  z-index: 2;
-  top: 5px;
-  right: 5px;
-  display: grid;
-  width: 22px;
-  height: 22px;
-  place-items: center;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--dsw-alias-label-tertiary);
-  cursor: pointer;
-}
-
-.historyExpand:hover, .historyExpand:focus-visible {
-  color: var(--dsw-alias-label-primary);
-  border-color: var(--dsw-alias-border-l2);
-}
-
-.historyExpandOpen { transform: rotate(90deg); }
-
-.historyThumb {
-  width: 52px;
-  height: 52px;
-  border-radius: 8px;
+.historyThumb,
+.historyThumbPlaceholder {
+  width: var(--history-thumb-size);
+  height: var(--history-thumb-size);
+  border-radius: 7px;
   object-fit: cover;
   background: var(--dsw-alias-bg-base);
-  flex: none;
-}
-
-.historyThumbPlaceholder {
-  width: 52px;
-  height: 52px;
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-3);
   flex: none;
 }
 
 .historyInfo {
   flex: 1;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  height: var(--history-thumb-size);
+  display: grid;
+  grid-template-rows: 1fr 1fr 20px;
+  align-items: center;
 }
 
 .historyPrompt {
@@ -1509,10 +1866,9 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   font-size: 12px;
   line-height: 1.4;
   color: var(--dsw-alias-label-primary);
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .historyPromptRow {
@@ -1522,13 +1878,8 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   min-width: 0;
 }
 
-.historyFolderIcon {
-  flex: none;
-  margin-top: 2px;
-  color: var(--dsw-alias-label-tertiary);
-}
-
-.historyMeta {
+.historyMeta,
+.historyModel {
   font-size: 11px;
   color: var(--dsw-alias-label-tertiary);
   white-space: nowrap;
@@ -1537,16 +1888,65 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 }
 
 .historyTime {
+  justify-self: start;
+  max-width: calc(100% - 44px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 11px;
   line-height: 1.4;
   color: var(--dsw-alias-label-tertiary);
   font-variant-numeric: tabular-nums;
 }
 
-.historyActions {
+.historyTitleEdit {
   display: flex;
+  align-items: center;
   gap: 4px;
-  justify-content: flex-end;
+  margin-top: 2px;
+}
+
+.historyTitleEdit input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+}
+
+.historyTitleEdit button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.historyTitleEdit button:hover {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-3);
+}
+
+.historyActions {
+  grid-area: 1 / 1;
+  place-self: end;
+  display: flex;
+}
+
+.historyActions .historyIconAction {
+  width: 20px;
+  height: 20px;
 }
 
 /* Compact icon actions on each history row: chat / gallery / trash. */
@@ -1599,12 +1999,22 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
   flex-direction: column;
   gap: 2px;
   min-width: 140px;
+  max-width: min(320px, calc(100vw - 16px));
+  max-height: min(70vh, 420px);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 10px;
   background: var(--dsw-alias-bg-layer-1);
   box-shadow: 0 12px 30px rgb(15 20 40 / 18%), 0 2px 6px rgb(15 20 40 / 8%);
   animation: historyMenuIn 120ms ease-out;
+}
+
+.historyMenuSection {
+  padding: 6px 8px 2px;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .historyMenuItem {
@@ -1628,7 +2038,8 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 .historyMenuItem:hover:not(:disabled),
 .historyMenuItem:focus-visible {
   background: var(--dsw-alias-interactive-bg-hover);
-  outline: none;
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: -2px;
 }
 
 .historyMenuItem:disabled {
@@ -1639,6 +2050,13 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 .historyMenuItem svg {
   flex: none;
   color: var(--dsw-alias-label-tertiary);
+}
+
+.historyMenuItem > span:last-child {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes historyMenuIn {
@@ -3842,8 +4260,6 @@ html[data-dsh-imagegen-chat-collapsed] [data-dsh-imagegen-chat-resizer] {
 .historyList { overscroll-behavior-y: contain; touch-action: pan-y; }
 .sidebarHistoryHost .history { min-height: 0; }
 .sidebarHistoryHost .historyItem { gap: 4px; padding: 6px; }
-.sidebarHistoryHost .historyThumb, .sidebarHistoryHost .historyThumbPlaceholder { width: 44px; height: 44px; }
-.sidebarHistoryHost .historyPrompt { -webkit-line-clamp: 1; }
 
 /* The native session region may have an intrinsic content height or its own
    scrolling wrappers. Fill the remaining sidebar instead of that short tree.
@@ -3867,6 +4283,18 @@ html[data-dsh-imagegen-active]:not([data-dsh-imagegen-sidebar-takeover]) [data-d
 }
 
 /* Iteration branches remain accessible in both host themes. */
-.historyVersions { display: flex; flex-wrap: wrap; gap: 5px; }
-.historyVersions button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 4px 7px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 10px; cursor: pointer; }
+.historyVersions { display: flex; flex-wrap: wrap; min-width: 0; gap: 3px; }
+.historyVersions button { border: 1px solid var(--dsw-alias-border-l2); border-radius: 6px; padding: 3px 5px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 10px; cursor: pointer; }
+@container (max-width: 220px) {
+  .historyTime { font-size: 10px; }
+}
+
+@container (max-width: 204px) {
+  .historyItem { --history-thumb-size: 50px; }
+  .historyTime span { display: none; }
+  .historyVersions button { padding-inline: 2px; }
+  .historyVersions { gap: 1px; }
+  .historyActions .historyIconAction { width: 18px; }
+}
+
 .historyVersions button:hover, .historyVersions button:focus-visible { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-brand-primary); }

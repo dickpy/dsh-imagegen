@@ -8,7 +8,7 @@
  * a platform module) so the studio matches the dsh shell look by construction.
  */
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { GenerationLoading } from './GenerationLoading'
 import { GenerationDurationBadge } from './GenerationDurationBadge.tsx'
 import { channelModelSupportsEdit, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
@@ -19,7 +19,7 @@ import { readHistorySelection, writeHistorySelection } from './history-selection
 import { newStudioRun, orderedStudioChoices, readStudioRuns, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, writeStudioRuns, type StudioRun, type StudioRuns, type StudioSlot } from './studio-state.ts'
 import { MaskEditor } from './MaskEditor.tsx'
 import { createPortal } from 'react-dom'
-import { ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, Folder, FolderPlus, ImagePlus, Maximize2, MessageSquare, MoreHorizontal, Pencil, SlidersHorizontal, Sparkles, Paintbrush, SquarePlus, Trash2, X } from 'lucide-react'
+import { ChartColumn, Check, ChevronLeft, ChevronRight, ChevronsLeft, Folder, FolderPlus, ImagePlus, Inbox, LayoutGrid, Maximize2, MessageSquare, MoreHorizontal, Pencil, Plus, SlidersHorizontal, Sparkles, Paintbrush, SquarePlus, Trash2, X } from 'lucide-react'
 import { StudioActionButton } from './StudioActionButton.tsx'
 import { Button, Pill } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { SessionId } from '@deepseek-ai/dsh-api-remotes/client'
@@ -41,13 +41,14 @@ import { mergeTemplatePrompt } from './template-library-state.ts'
 import { GooeyNav } from './GooeyNav.tsx'
 import { InspirationGallery } from './InspirationGallery.tsx'
 import { GalleryFolderDialog, splitGalleryTags, type GalleryFolderDialogState } from './GalleryFolderDialog.tsx'
+import folderDialogCss from './gallery-folder.module.css'
 import { CanvasWorkspace } from './CanvasWorkspace.tsx'
 import { ReversePromptWorkspace } from './ReversePromptWorkspace.tsx'
 import { PromptEditorDialog } from './PromptEditorDialog.tsx'
 import { ModelPicker, resolveModelChoice, type ModelPickerValue } from './ModelPicker.tsx'
 import { CompareDrawer } from './CompareDrawer.tsx'
 import { useImageGenLanguageTick } from './use-language.ts'
-import type { DiagnosticEntry, EcommerceRefRole, GeneratedImage, GenerateMode, GenerateRequest, GenerationTask, GenerationTaskStatus, GenerationTaskSummary, HistoryEntry, HistoryImageRef, ProductSetDraft, ProductSetSlot, UpdateInfo } from '../protocol.ts'
+import { HISTORY_CATEGORY_MAX_DEPTH, type DiagnosticEntry, type EcommerceRefRole, type GeneratedImage, type GenerateMode, type GenerateRequest, type GenerationTask, type GenerationTaskStatus, type GenerationTaskSummary, type HistoryCategory, type HistoryEntry, type HistoryImageRef, type ProductSetDraft, type ProductSetSlot, type UpdateInfo } from '../protocol.ts'
 import type { GalleryContents, GalleryFolder, GalleryFolderAction, GalleryPlacement } from '../protocol.ts'
 import { AGENT_IMAGE_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, type SubscriptionProvider } from '../protocol.ts'
 import type { ImageGenConfig, ImageGenScope, ImageModelGroup } from './settings-scope.ts'
@@ -380,11 +381,15 @@ function formatTime(timestamp: number): string {
  * menu because it is destructive and must keep its own confirm step.
  */
 function HistoryActionsMenu(props: {
+  versions?: { expanded: boolean; toggle: () => void }
   conversationBusy: boolean
   galleryAdding: boolean
   onAddConversation: () => void
   onAddGallery: () => void
   onAddCanvas: () => void
+  categoryId?: string
+  categories: Array<{ id: string; name: string; depth: number }>
+  onAssignCategory: (categoryId: string | null) => void
 }): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState({ left: 0, top: 0 })
@@ -479,6 +484,23 @@ function HistoryActionsMenu(props: {
           <button type="button" role="menuitem" className={css.historyMenuItem} data-history-add-canvas="" onClick={() => run(props.onAddCanvas)}>
             <SquarePlus size={14} aria-hidden="true" /><span>{tt('canvas.addToCanvas')}</span>
           </button>
+          {props.versions && (
+            <button type="button" role="menuitem" className={css.historyMenuItem} data-history-expand=""
+              aria-expanded={props.versions.expanded} onClick={() => run(props.versions!.toggle)}>
+              <span>{tt(props.versions.expanded ? 'history.collapseGroup' : 'history.expandGroup')}</span>
+            </button>
+          )}
+          <span className={css.historyMenuSection} role="presentation">{tt('history.assignCategory')}</span>
+          <button type="button" role="menuitemradio" aria-checked={props.categoryId === undefined} className={css.historyMenuItem} data-history-assign-category="" onClick={() => run(() => props.onAssignCategory(null))}>
+            <Folder size={14} aria-hidden="true" /><span>{tt('history.uncategorized')}</span>
+          </button>
+          {props.categories.map(category => (
+            <button key={category.id} type="button" role="menuitemradio" aria-checked={props.categoryId === category.id}
+              className={css.historyMenuItem} data-history-assign-category={category.id} style={{ paddingLeft: 8 + category.depth * 14 }}
+              onClick={() => run(() => props.onAssignCategory(category.id))}>
+              <Folder size={14} aria-hidden="true" /><span>{category.name}</span>
+            </button>
+          ))}
         </span>,
         document.body,
       ) : null}
@@ -566,8 +588,32 @@ type PanelWorkspace = 'normal' | 'ecommerce' | 'canvas' | 'reverse'
 type GalleryFilter = string
 type ComparisonSession = { taskIds: string[]; prompt: string; comparisonId: string }
 type HistoryGroupKind = 'thread' | 'comparison' | 'project' | 'single'
-type HistoryGroup = { key: string; kind: HistoryGroupKind; entries: HistoryEntry[]; models: string[] }
+type HistoryGroup = { key: string; kind: HistoryGroupKind; entries: HistoryEntry[]; models: string[]; allEntries?: HistoryEntry[] }
 const HISTORY_PAGE_SIZE = 10
+const HISTORY_DRAG_MIME = 'application/x-dsh-imagegen-history'
+/** One nesting step; the reference asset manager uses 16px per level. */
+const HISTORY_CATEGORY_STEP = 16
+/** Filter sentinel for history rows that belong to no existing category. */
+const HISTORY_UNCATEGORIZED = '__uncategorized__'
+/** Drop highlight marker for the uncategorized row (categoryId null). */
+const HISTORY_UNCATEGORIZED_DROP = '__uncategorized-drop__'
+
+/** Read the entry ids a history card carries during an HTML5 drag. */
+function historyDragIds(event: ReactDragEvent<HTMLElement>): string[] {
+  const raw = event.dataTransfer?.getData(HISTORY_DRAG_MIME) ?? ''
+  if (raw === '') return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string' && id !== '') : []
+  } catch {
+    return []
+  }
+}
+
+/** Actions always target the full group, never the filter-narrowed view. */
+function allGroupEntries(group: HistoryGroup): HistoryEntry[] {
+  return group.allEntries ?? group.entries
+}
 
 /** One image unit in the ecommerce results canvas: a live queue task or a
  *  restored history entry of the viewed product set. */
@@ -974,12 +1020,72 @@ export function ImageGenPanel(props: {
   const [historyQuery, setHistoryQuery] = useState('')
   const [historyModelFilter, setHistoryModelFilter] = useState('all')
   const [historyRatioFilter, setHistoryRatioFilter] = useState('all')
+  const [historyCategories, setHistoryCategories] = useState<HistoryCategory[]>([])
+  const [historyCategoryFilter, setHistoryCategoryFilter] = useState<string | null>(null)
+  const [historyCategoryDraft, setHistoryCategoryDraft] = useState<string | null>(null)
+  const [historySelectionCleared, setHistorySelectionCleared] = useState(false)
+  const selectedHistoryCategory = historySelectionCleared ? null : historyCategoryFilter
+  const [historyCategoryEditingId, setHistoryCategoryEditingId] = useState<string | null>(null)
+  const [historyCategoryEditName, setHistoryCategoryEditName] = useState('')
+  const historyCategoryEditRef = useRef<{ id: string; name: string } | null>(null)
+  const historyCategoryRenamePending = useRef(false)
+  const historyCategoryAssignPending = useRef(false)
+  const [categoryExpansion, setCategoryExpansion] = useState<Map<string, boolean>>(new Map())
+  const [expandedFolderCategories, setExpandedFolderCategories] = useState<Set<string>>(new Set())
+  const [categoryDeleteTarget, setCategoryDeleteTarget] = useState<HistoryCategory | null>(null)
+  const categoryDialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = categoryDialog.current
+    if (!dialog) return
+    if (typeof dialog.showModal === 'function') dialog.showModal()
+    else dialog.setAttribute('open', '')
+    return () => dialog.close?.()
+  }, [active, categoryDeleteTarget])
+  const [historyCategoryBusy, setHistoryCategoryBusy] = useState(false)
+  const [historyCategoryError, setHistoryCategoryError] = useState<string | null>(null)
+  const [historyTitleEditingKey, setHistoryTitleEditingKey] = useState<string | null>(null)
+  const [historyTitleEditName, setHistoryTitleEditName] = useState('')
+  const historyTitleEditRef = useRef<{ key: string; ids: string[]; name: string } | null>(null)
+  const historyTitleRenamePending = useRef(false)
+  const [historyTitleError, setHistoryTitleError] = useState<string | null>(null)
+  const [historyDraggingKey, setHistoryDraggingKey] = useState<string | null>(null)
+  const [historyDropCategory, setHistoryDropCategory] = useState<string | null>(null)
   const [historyPage, setHistoryPage] = useState(1)
   const [historySelectMode, setHistorySelectMode] = useState(false)
   const [selectedHistoryGroups, setSelectedHistoryGroups] = useState<Set<string>>(new Set())
   const [expandedHistoryGroups, setExpandedHistoryGroups] = useState<Set<string>>(new Set())
   const seededHistoryExpansion = useRef<Set<string>>(new Set())
   const historyListRef = useRef<HTMLDivElement>(null)
+  const categoryPositions = useRef(new Map<HTMLElement, number>())
+  const captureCategoryPositions = (event: ReactMouseEvent<HTMLElement>): void => {
+    if (!(event.target instanceof Element) || !event.target.closest('[data-history-category-caret], [data-history-category], [data-history-category-all], [data-history-category-uncategorized]')) return
+    const positions = categoryPositions.current
+    positions.clear()
+    if (!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches || !event.currentTarget.animate) return
+    const viewport = event.currentTarget.closest('[data-history-list]')?.getBoundingClientRect()
+    const rows = event.currentTarget.querySelectorAll<HTMLElement>('[data-depth], [data-history-group]')
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect()
+      if (viewport && (rect.bottom < viewport.top - 40 || rect.top > viewport.bottom + 40)) continue
+      positions.set(row, rect.top)
+    }
+    for (const row of rows) {
+      for (const animation of row.getAnimations()) if (animation.id === 'history-category-move') animation.cancel()
+    }
+  }
+  useLayoutEffect(() => {
+    const positions = categoryPositions.current
+    if (!positions.size) return
+    const moves = Array.from(positions, ([row, top]) => [row, row.isConnected ? top - row.getBoundingClientRect().top : 0] as const)
+    positions.clear()
+    for (const [row, delta] of moves) {
+      if (Math.abs(delta) < 1) continue
+      row.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }], {
+        id: 'history-category-move', duration: 180, easing: 'cubic-bezier(.22,.68,.32,1)',
+      })
+    }
+  }, [categoryExpansion, historyCategoryFilter])
+  const historyHasFilters = historyQuery.trim() !== '' || historyModelFilter !== 'all' || historyRatioFilter !== 'all'
   const goToHistoryPage = (page: number): void => {
     // Only a real page change resets the scroll position. Selecting a row on
     // the current page used to jump the list to the top (and then the reveal
@@ -1063,10 +1169,6 @@ export function ImageGenPanel(props: {
   const [chatOpen, setChatOpen] = useState(readChatOpen)
   const [configWidth, setConfigWidth] = useState(readConfigWidth)
   const configAsideRef = useRef<HTMLElement>(null)
-  const canvasBodyRef = useRef<HTMLDivElement>(null)
-  const liveBoardRef = useRef<HTMLDivElement>(null)
-  /** One wheel gesture should advance one history record, not several. */
-  const historyWheelAt = useRef(0)
   const currentSessionId = useCurrentSessionId(selection)
   const sidebarHistoryHost = useSidebarHistoryHost()
   const editModelGroups: ImageModelGroup[] = modelGroups.map(group => {
@@ -1215,19 +1317,132 @@ export function ImageGenPanel(props: {
   const galleryModels = [...new Set([...imageModels, ...gallery.map(entry => entry.model)])]
 
   const historyGroups = useMemo(() => groupHistoryEntries(history), [history])
+  const historyTaskCount = useMemo(() => historyGroups.length, [historyGroups])
+  const historyKnownCategoryIds = useMemo(() => new Set(historyCategories.map(category => category.id)), [historyCategories])
+  const historyUncategorizedEntries = useMemo(() => history.filter(entry =>
+    entry.categoryId === undefined || !historyKnownCategoryIds.has(entry.categoryId)), [history, historyKnownCategoryIds])
+  const historyUncategorizedTaskCount = useMemo(() =>
+    groupHistoryEntries(historyUncategorizedEntries).length, [historyUncategorizedEntries])
+  const historyCategoryChildren = useMemo(() => {
+    const ids = new Set(historyCategories.map(category => category.id))
+    const children = new Map<string | null, HistoryCategory[]>()
+    for (const category of historyCategories) {
+      const parent = category.parentId !== undefined && ids.has(category.parentId) ? category.parentId : null
+      const list = children.get(parent) ?? []
+      list.push(category)
+      children.set(parent, list)
+    }
+    return children
+  }, [historyCategories])
+  const visibleHistoryCategories = useMemo(() => {
+    const rows: Array<{ category: HistoryCategory; depth: number; hasChildren: boolean; expanded: boolean }> = []
+    const seen = new Set<string>()
+    const walk = (categories: HistoryCategory[], depth: number): void => {
+      for (const category of categories) {
+        if (seen.has(category.id)) continue
+        seen.add(category.id)
+        const children = historyCategoryChildren.get(category.id) ?? []
+        const hasChildren = children.length > 0
+        const expanded = categoryExpansion.get(category.id)
+          ?? (hasChildren || expandedFolderCategories.has(category.id) || (historyHasFilters && historyCategoryFilter === null))
+        rows.push({ category, depth, hasChildren, expanded })
+        if (expanded) walk(children, depth + 1)
+      }
+    }
+    walk(historyCategoryChildren.get(null) ?? [], 0)
+    return rows
+  }, [historyCategoryChildren, categoryExpansion, expandedFolderCategories, historyHasFilters, historyCategoryFilter])
+  const historyCategoryDepth = useMemo(() => {
+    const depth = new Map<string, number>()
+    const seen = new Set<string>()
+    const walk = (categories: HistoryCategory[], level: number): void => {
+      for (const category of categories) {
+        if (seen.has(category.id)) continue
+        seen.add(category.id)
+        depth.set(category.id, level)
+        walk(historyCategoryChildren.get(category.id) ?? [], level + 1)
+      }
+    }
+    walk(historyCategoryChildren.get(null) ?? [], 0)
+    return depth
+  }, [historyCategoryChildren])
+  const historyCategoryCounts = useMemo(() => {
+    const buckets = new Map<string, HistoryEntry[]>()
+    for (const entry of history) {
+      if (entry.categoryId === undefined) continue
+      const bucket = buckets.get(entry.categoryId)
+      if (bucket) bucket.push(entry)
+      else buckets.set(entry.categoryId, [entry])
+    }
+    const counts = new Map<string, number>()
+    for (const [id, entries] of buckets) counts.set(id, groupHistoryEntries(entries).length)
+    const byDepth = [...historyCategories].sort((left, right) =>
+      (historyCategoryDepth.get(right.id) ?? -1) - (historyCategoryDepth.get(left.id) ?? -1))
+    for (const category of byDepth) {
+      if (category.parentId === undefined || category.parentId === category.id) continue
+      counts.set(category.parentId, (counts.get(category.parentId) ?? 0) + (counts.get(category.id) ?? 0))
+    }
+    return counts
+  }, [historyCategories, historyCategoryDepth, history])
   const filteredHistory = useMemo(() => {
     const query = historyQuery.trim().toLocaleLowerCase()
-    return historyGroups.filter(group => group.entries.some(entry => {
-      const models = modelsOfHistoryEntry(entry)
-      return (query === '' || `${entry.prompt} ${models.join(' ')}`.toLocaleLowerCase().includes(query))
-        && (historyModelFilter === 'all' || models.includes(historyModelFilter))
-        && (historyRatioFilter === 'all' || normalizeSize(entry.size) === historyRatioFilter)
-    }))
+    return historyGroups.flatMap(group => {
+      const entries = group.entries
+      const queryMatches = query === '' || entries.some(entry => {
+        const models = modelsOfHistoryEntry(entry)
+        return `${entry.prompt} ${entry.title ?? ''} ${models.join(' ')}`.toLocaleLowerCase().includes(query)
+      })
+      if (!queryMatches) return []
+      const filtered = entries.filter(entry => {
+        const models = modelsOfHistoryEntry(entry)
+        return (historyModelFilter === 'all' || models.includes(historyModelFilter))
+          && (historyRatioFilter === 'all' || normalizeSize(entry.size) === historyRatioFilter)
+      })
+      return filtered.length === 0 ? [] : [{
+        ...group,
+        entries: filtered,
+        models: [...new Set(filtered.map(entry => entry.model))],
+        allEntries: group.allEntries ?? group.entries,
+      }]
+    })
   }, [historyGroups, historyQuery, historyModelFilter, historyRatioFilter])
-  const historyPageCount = Math.max(1, Math.ceil(filteredHistory.length / HISTORY_PAGE_SIZE))
+  const historyPartitions = useMemo(() => {
+    const unfiled: HistoryEntry[] = []
+    for (const group of filteredHistory) {
+      for (const entry of group.entries) {
+        const categoryId = entry.categoryId
+        if (categoryId === undefined || !historyKnownCategoryIds.has(categoryId)) {
+          unfiled.push(entry)
+        }
+      }
+    }
+    return { unfiled: groupHistoryEntries(unfiled) }
+  }, [filteredHistory, historyKnownCategoryIds])
+  const unfiledGroups = historyPartitions.unfiled
+  const folderSourceGroups = useMemo(() => {
+    const groupsByCategory = new Map<string, HistoryGroup[]>()
+    for (const group of filteredHistory) {
+      const categoryId = group.entries
+        .map(entry => entry.categoryId)
+        .find(id => id !== undefined && historyKnownCategoryIds.has(id))
+      if (categoryId === undefined) continue
+      const groups = groupsByCategory.get(categoryId)
+      if (groups) groups.push(group)
+      else groupsByCategory.set(categoryId, [group])
+    }
+    return groupsByCategory
+  }, [filteredHistory, historyKnownCategoryIds])
+  const selectedHistoryTaskGroups = historyCategoryFilter === null || historyCategoryFilter === HISTORY_UNCATEGORIZED
+    ? unfiledGroups
+    : []
+  const pagedHistory = selectedHistoryTaskGroups
+  const historyPageCount = Math.max(1, Math.ceil(pagedHistory.length / HISTORY_PAGE_SIZE))
   const visibleHistoryPage = Math.min(historyPage, historyPageCount)
   const historyPageStart = (visibleHistoryPage - 1) * HISTORY_PAGE_SIZE
-  const visibleHistoryGroups = filteredHistory.slice(historyPageStart, historyPageStart + HISTORY_PAGE_SIZE)
+  const pageGroups = pagedHistory.slice(historyPageStart, historyPageStart + HISTORY_PAGE_SIZE)
+  const outsideGroups = pageGroups
+  const visibleHistoryGroups = visibleHistoryCategories.flatMap(({ category, expanded }) =>
+    expanded ? folderSourceGroups.get(category.id) ?? [] : []).concat(outsideGroups)
   useEffect(() => {
     setExpandedHistoryGroups(previous => {
       const next = new Set([...previous].filter(key => historyGroups.some(group => group.key === key)))
@@ -1247,17 +1462,20 @@ export function ImageGenPanel(props: {
   useEffect(() => {
     if (historyPage !== visibleHistoryPage) goToHistoryPage(visibleHistoryPage)
   }, [historyPage, visibleHistoryPage])
+  useEffect(() => {
+    if (historyCategoryFilter !== null && historyCategoryFilter !== HISTORY_UNCATEGORIZED && !historyCategories.some(category => category.id === historyCategoryFilter)) {
+      setHistoryCategoryFilter(null)
+    }
+  }, [historyCategories, historyCategoryFilter])
 
-  // A wheel step can select a record on another page. Once that page renders,
-  // bring the active row into view inside the history list; otherwise the
-  // selection changes off-screen and the sidebar looks stuck. Only page changes
-  // may move this list: a wheel over the result sheet must not make the
-  // history scrollbar drift while the user is reading it.
+  // Selecting a record on another page can bring the active row into view once
+  // that page renders. Only page changes may move this list, so a wheel over
+  // the result sheet never makes the history scrollbar drift.
   useEffect(() => {
     const list = historyListRef.current
     if (list === null) return
     const reveal = (): void => {
-      const active = list.querySelector<HTMLElement>('[data-active]')
+      const active = list.querySelector<HTMLElement>('[data-history-group][data-active]')
       if (active !== null && typeof active.scrollIntoView === 'function') {
         active.scrollIntoView({ block: 'nearest' })
       }
@@ -1307,6 +1525,9 @@ export function ImageGenPanel(props: {
     api.galleryContents()
       .then(contents => { setGallery(contents.entries); setGalleryFolders(contents.folders) })
       .catch(() => { /* gallery unavailable — leave the list empty */ })
+    api.historyCategories()
+      .then(categories => { setHistoryCategories(categories) })
+      .catch(caught => { setHistoryCategoryError(errorMessage(caught)) })
   }, [api, active])
 
   // A restart restores each tab by durable history identity. Hydrate the
@@ -1321,7 +1542,7 @@ export function ImageGenPanel(props: {
       setHistoryIdForMode(generationMode, null)
       return
     }
-    const index = filteredHistory.indexOf(group)
+    const index = pagedHistory.findIndex(candidate => candidate.key === group.key)
     if (index >= 0) goToHistoryPage(Math.floor(index / HISTORY_PAGE_SIZE) + 1)
     if (selected.comparisonId === undefined || selected.comparisonId !== studioRunsRef.current[generationMode]?.id) {
       void viewHistoryGroup(group.key.startsWith('thread:') ? { key: selected.id, kind: 'single', entries: [selected], models: [selected.model] } : group)
@@ -1666,8 +1887,11 @@ export function ImageGenPanel(props: {
       setError(tt('edit.required'))
       return
     }
+    const targetCategory = selectedHistoryCategory !== null && selectedHistoryCategory !== HISTORY_UNCATEGORIZED && historyKnownCategoryIds.has(selectedHistoryCategory)
+      ? selectedHistoryCategory : undefined
     const baseRequest: Omit<GenerateRequest, 'model' | 'channelId'> = {
       mode: tab === 'edit' ? 'edit' : 'text',
+      ...targetCategory === undefined ? {} : { categoryId: targetCategory },
       prompt: promptText,
       size: activeSizes.some(option => option === size) ? size : 'auto',
       quality: activeQuality,
@@ -1701,6 +1925,7 @@ export function ImageGenPanel(props: {
         return
       }
       const comparisonId = newComparisonId()
+      if (targetCategory === undefined && historyCategoryFilter !== null) selectHistoryOverview(null)
       const comparisonFields = { comparisonId, comparisonModels: targetChoices.map(choice => choice.model) }
       const viewRequestId = beginResultNavigation(baseRequest.mode)
       pendingHistoryRestores.current.delete(baseRequest.mode)
@@ -1713,6 +1938,7 @@ export function ImageGenPanel(props: {
         ...comparisonFields,
       })))
       for (const task of submitted) submittedTaskIdsRef.current.add(task.id)
+      if (targetCategory !== undefined) setCategoryExpansion(previous => new Map(previous).set(targetCategory, true))
       setTasks(previous => [...submitted, ...previous.filter(item => !submitted.some(task => task.id === item.id))])
       if (viewRequestId === historyViewRequestRef.current) {
         goToHistoryPage(1)
@@ -2053,24 +2279,11 @@ export function ImageGenPanel(props: {
   const runHasResults = (run: StudioRun): boolean =>
     tasks.some(task => task.result !== undefined && run.slots.some(slot => slot.taskId === task.id))
 
-  /** Wheel over the result sheet walks the filtered history in order. */
-  const stepViewingHistory = (direction: 1 | -1): void => {
-    if (filteredHistory.length < 2) return
-    const current = viewingHistoryId === null
-      ? -1
-      : filteredHistory.findIndex(group => group.entries.some(entry => entry.id === viewingHistoryId))
-    const nextIndex = current === -1
-      ? (direction > 0 ? 0 : filteredHistory.length - 1)
-      : (current + direction + filteredHistory.length) % filteredHistory.length
-    const next = filteredHistory[nextIndex]
-    if (next !== undefined) void viewHistoryGroup(next)
-  }
-
   /** View every model result from one comparison as one canvas result set. */
   const viewHistoryGroup = async (group: HistoryGroup): Promise<void> => {
     const entry = group.entries[0]
     if (entry === undefined) return
-    const groupIndex = filteredHistory.findIndex(candidate => candidate.key === group.key)
+    const groupIndex = pagedHistory.findIndex(candidate => candidate.key === group.key)
     if (groupIndex >= 0) goToHistoryPage(Math.floor(groupIndex / HISTORY_PAGE_SIZE) + 1)
     const requestId = beginResultNavigation(entry.mode)
     pendingHistoryRestores.current.delete(entry.mode)
@@ -2146,10 +2359,264 @@ export function ImageGenPanel(props: {
     openTab('edit')
   }
 
+  const categoryFailure = (caught: unknown): void => {
+    setHistoryCategoryError(tt('history.categoryFailed', { error: errorMessage(caught) }))
+  }
+
+  const selectHistoryOverview = (id: null | typeof HISTORY_UNCATEGORIZED): void => {
+    setCategoryExpansion(new Map(historyCategories.map(category => [category.id, false])))
+    setExpandedFolderCategories(new Set())
+    selectHistoryCategory(id)
+  }
+
+  const revealHistoryMatches = (): void => {
+    if (historySelectionCleared) selectHistoryCategory(null)
+    if (selectedHistoryCategory === null) {
+      setCategoryExpansion(new Map())
+      setExpandedFolderCategories(new Set())
+    }
+    goToHistoryPage(1)
+  }
+
+  const selectHistoryCategory = (id: string | null): void => {
+    setHistorySelectionCleared(false)
+    setHistoryCategoryFilter(id)
+    goToHistoryPage(1)
+  }
+
+  const submitHistoryCategoryDraft = async (name: string): Promise<void> => {
+    const clean = name.trim()
+    if (clean === '' || historyCategoryBusy) return
+    setHistoryCategoryBusy(true)
+    setHistoryCategoryError(null)
+    try {
+      const result = await api.historyCreateCategory(clean)
+      setHistoryCategories(result.categories)
+      setHistoryCategoryDraft(null)
+    } catch (caught) {
+      categoryFailure(caught)
+    } finally {
+      setHistoryCategoryBusy(false)
+    }
+  }
+
+  const submitHistoryCategoryRename = async (id: string): Promise<void> => {
+    const edit = historyCategoryEditRef.current
+    if (edit === null || edit.id !== id || historyCategoryRenamePending.current) return
+    const clean = edit.name.trim()
+    if (clean === '' || clean === historyCategories.find(category => category.id === id)?.name) {
+      historyCategoryEditRef.current = null
+      setHistoryCategoryEditingId(null)
+      setHistoryCategoryEditName('')
+      return
+    }
+    historyCategoryRenamePending.current = true
+    setHistoryCategoryBusy(true)
+    setHistoryCategoryError(null)
+    try {
+      const categories = await api.historyRenameCategory(id, clean)
+      if (historyCategoryEditRef.current !== edit) return
+      setHistoryCategories(categories)
+      historyCategoryEditRef.current = null
+      setHistoryCategoryEditingId(null)
+      setHistoryCategoryEditName('')
+    } catch (caught) {
+      if (historyCategoryEditRef.current === edit) categoryFailure(caught)
+    } finally {
+      historyCategoryRenamePending.current = false
+      setHistoryCategoryBusy(false)
+    }
+  }
+
+  const startHistoryCategoryRename = (category: HistoryCategory): void => {
+    if (historyCategoryBusy || historyCategoryRenamePending.current || historyTitleEditRef.current !== null || historyTitleRenamePending.current) return
+    historyCategoryEditRef.current = { id: category.id, name: category.name }
+    setHistoryCategoryEditingId(category.id)
+    setHistoryCategoryEditName(category.name)
+    setHistoryCategoryDraft(null)
+  }
+
+  const cancelHistoryCategoryRename = (): void => {
+    historyCategoryEditRef.current = null
+    setHistoryCategoryEditingId(null)
+    setHistoryCategoryEditName('')
+  }
+
+  const startHistoryTitleRename = (group: HistoryGroup): void => {
+    if (historyCategoryBusy || historyCategoryEditRef.current !== null || historyCategoryRenamePending.current || historyTitleRenamePending.current) return
+    const entry = group.entries[0]
+    const title = entry?.title?.trim() || entry?.prompt || ''
+    historyTitleEditRef.current = { key: group.key, ids: allGroupEntries(group).map(item => item.id), name: title }
+    setHistoryTitleEditingKey(group.key)
+    setHistoryTitleEditName(title)
+    setHistoryTitleError(null)
+    cancelHistoryCategoryRename()
+    setHistoryCategoryEditingId(null)
+    setHistoryCategoryDraft(null)
+  }
+
+  const submitHistoryTitleRename = async (group: HistoryGroup): Promise<void> => {
+    const edit = historyTitleEditRef.current
+    if (edit === null || edit.key !== group.key || historyTitleRenamePending.current) return
+    const clean = edit.name.trim()
+    historyTitleRenamePending.current = true
+    setHistoryCategoryBusy(true)
+    setHistoryTitleError(null)
+    try {
+      const entries = await api.historyRenameTitle(edit.ids, clean)
+      if (historyTitleEditRef.current !== edit) return
+      const titles = new Map(entries.map(entry => [entry.id, entry.title]))
+      setHistory(previous => previous.map(entry => {
+        if (!titles.has(entry.id)) return entry
+        const title = titles.get(entry.id)
+        if (entry.title === title) return entry
+        const { title: _previousTitle, ...rest } = entry
+        return title === undefined ? rest : { ...rest, title }
+      }))
+      cancelHistoryTitleRename()
+    } catch (caught) {
+      if (historyTitleEditRef.current === edit) {
+        setHistoryTitleError(tt('history.titleFailed', { error: errorMessage(caught) }))
+        void api.historyList()
+          .then(setHistory)
+          .catch(() => { /* keep the current history */ })
+      }
+    } finally {
+      historyTitleRenamePending.current = false
+      setHistoryCategoryBusy(false)
+    }
+  }
+
+  const cancelHistoryTitleRename = (): void => {
+    historyTitleEditRef.current = null
+    setHistoryTitleEditingKey(null)
+    setHistoryTitleEditName('')
+  }
+
+  /** A click on empty sidebar space clears the folder filter for the next run. */
+  const handleHistoryBlankClick = (event: ReactMouseEvent<HTMLElement>): void => {
+    if (selectedHistoryCategory === null || !(event.target instanceof Element)) return
+    if (event.target.closest('button, a, input, select, textarea, form, [draggable="true"], [role="menu"], [role="alertdialog"]')) return
+    setHistorySelectionCleared(true)
+  }
+
+  const handleHistoryCategoryKeyDown = (event: ReactKeyboardEvent<HTMLElement>): void => {
+    if (event.key !== 'F2' || event.altKey || event.ctrlKey || event.metaKey) return
+    const target = event.target as HTMLElement | null
+    if (target !== null && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+    const active = document.activeElement as HTMLElement | null
+    const item = active?.closest<HTMLElement>('[data-history-entry-ids]') ?? target?.closest<HTMLElement>('[data-history-entry-ids]')
+    if (item !== null && item !== undefined) {
+      const ids = (item.getAttribute('data-history-entry-ids') ?? '').split(',').filter(id => id !== '')
+      const group = historyGroups.find(candidate => candidate.entries.some(entry => ids.includes(entry.id)))
+      if (group !== undefined) {
+        event.preventDefault()
+        event.stopPropagation()
+        startHistoryTitleRename(group)
+        return
+      }
+    }
+    const categoryPick = active?.closest<HTMLElement>('[data-history-category]') ?? target?.closest<HTMLElement>('[data-history-category]')
+    const category = categoryPick === null || categoryPick === undefined
+      ? undefined
+      : historyCategories.find(item => item.id === categoryPick.getAttribute('data-history-category'))
+    if (category === undefined) return
+    event.preventDefault()
+    event.stopPropagation()
+    startHistoryCategoryRename(category)
+  }
+
+  const removeHistoryCategory = async (category: HistoryCategory): Promise<void> => {
+    if (historyCategoryBusy || historyCategoryEditRef.current !== null || historyCategoryRenamePending.current || historyTitleEditRef.current !== null || historyTitleRenamePending.current) return
+    cancelHistoryCategoryRename()
+    cancelHistoryTitleRename()
+    setHistoryCategoryBusy(true)
+    setHistoryCategoryError(null)
+    try {
+      const result = await api.historyDeleteCategory(category.id)
+      const remaining = new Set(result.entries.map(entry => entry.id))
+      setHistoryCategories(result.categories)
+      setHistory(previous => {
+        const updated = new Map(result.entries.map(entry => [entry.id, entry]))
+        return previous
+          .filter(entry => remaining.has(entry.id))
+          .map(entry => updated.get(entry.id) ?? entry)
+      })
+      if (historyCategoryFilter === category.id) selectHistoryCategory(null)
+    } catch (caught) {
+      categoryFailure(caught)
+    } finally {
+      setHistoryCategoryBusy(false)
+    }
+  }
+
+  const assignHistoryToCategory = async (ids: string[], categoryId: string | null): Promise<void> => {
+    if (ids.length === 0 || historyCategoryBusy || historyCategoryAssignPending.current || historyCategoryEditRef.current !== null || historyCategoryRenamePending.current || historyTitleEditRef.current !== null || historyTitleRenamePending.current) return
+    historyCategoryAssignPending.current = true
+    const wanted = new Set(ids)
+    setHistoryCategoryError(null)
+    setHistoryCategoryBusy(true)
+    setHistory(previous => previous.map(entry => {
+      if (!wanted.has(entry.id)) return entry
+      if (categoryId === null) {
+        if (entry.categoryId === undefined) return entry
+        const { categoryId: _removed, ...rest } = entry
+        return rest
+      }
+      if (entry.categoryId === categoryId) return entry
+      return { ...entry, categoryId }
+    }))
+    try {
+      const entries = await api.historyAssignCategories(ids, categoryId)
+      const assignments = new Map(entries.map(entry => [entry.id, entry.categoryId]))
+      setHistory(previous => previous.map(entry => {
+        if (!assignments.has(entry.id) || assignments.get(entry.id) === entry.categoryId) return entry
+        const categoryId = assignments.get(entry.id)
+        const { categoryId: _previousCategoryId, ...rest } = entry
+        return categoryId === undefined ? rest : { ...rest, categoryId }
+      }))
+    } catch (caught) {
+      categoryFailure(caught)
+      try { setHistory(await api.historyList()) } catch { /* keep the optimistic view */ }
+    } finally {
+      historyCategoryAssignPending.current = false
+      setHistoryCategoryBusy(false)
+    }
+  }
+
+  const startHistoryDrag = (event: ReactDragEvent<HTMLDivElement>, group: HistoryGroup): void => {
+    const entries = allGroupEntries(group)
+    event.dataTransfer.setData(HISTORY_DRAG_MIME, JSON.stringify(entries.map(entry => entry.id)))
+    event.dataTransfer.setData('text/plain', entries[0]?.prompt ?? '')
+    event.dataTransfer.effectAllowed = 'move'
+    setHistoryDraggingKey(group.key)
+  }
+
+  const historyCategoryDropProps = (categoryId: string | null) => ({
+    onDragOver: (event: ReactDragEvent<HTMLDivElement>) => {
+      if (!Array.from(event.dataTransfer.types).includes(HISTORY_DRAG_MIME)) return
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      setHistoryDropCategory(categoryId ?? HISTORY_UNCATEGORIZED_DROP)
+    },
+    onDragLeave: (event: ReactDragEvent<HTMLDivElement>) => {
+      const next = event.relatedTarget
+      if (next instanceof Node && event.currentTarget.contains(next)) return
+      setHistoryDropCategory(null)
+    },
+    onDrop: (event: ReactDragEvent<HTMLDivElement>) => {
+      event.preventDefault()
+      const ids = historyDragIds(event)
+      setHistoryDropCategory(null)
+      setHistoryDraggingKey(null)
+      void assignHistoryToCategory(ids, categoryId)
+    },
+  })
+
   /** Remove every persisted row belonging to one or more history folders. */
   const deleteHistoryGroups = async (groups: HistoryGroup[], confirmMessage: string): Promise<void> => {
     if (groups.length === 0 || !window.confirm(confirmMessage)) return
-    const ids = new Set(groups.flatMap(group => group.entries.map(entry => entry.id)))
+    const ids = new Set(groups.flatMap(group => allGroupEntries(group).map(entry => entry.id)))
     setHistory(previous => previous.filter(entry => !ids.has(entry.id)))
     if (Object.values(historyIds).some(id => id !== null && ids.has(id))) {
       historyViewRequestRef.current += 1
@@ -2157,7 +2624,7 @@ export function ImageGenPanel(props: {
       setHistoryIds(previous => ({ text: previous.text !== null && ids.has(previous.text) ? null : previous.text, edit: previous.edit !== null && ids.has(previous.edit) ? null : previous.edit }))
       setModeImages(previous => ({ text: historyIds.text !== null && ids.has(historyIds.text) ? [] : previous.text, edit: historyIds.edit !== null && ids.has(historyIds.edit) ? [] : previous.edit }))
     }
-    if (ecommerceRestored !== null && groups.some(group => group.entries.some(entry => entry.projectId === ecommerceRestored.projectId))) {
+    if (ecommerceRestored !== null && groups.some(group => allGroupEntries(group).some(entry => entry.projectId === ecommerceRestored.projectId))) {
       setEcommerceRestored(null)
       setEcommerceProjectId(null)
       setEcommerceAnchor(null)
@@ -2417,16 +2884,22 @@ export function ImageGenPanel(props: {
   const applyGalleryTags = async (): Promise<void> => {
     const tags = splitGalleryTags(galleryTagInput)
     if (galleryAdding || tags.length === 0 || selectedGalleryIds.size === 0) return
+    const ids = [...selectedGalleryIds]
+    let completed = 0
     setGalleryAdding(true)
     try {
       let next = gallery
-      for (const id of selectedGalleryIds) {
+      for (const id of ids) {
         const existing = next.find(entry => entry.id === id)?.tags ?? []
         next = await api.gallerySetTags(id, [...existing, ...tags])
         setGallery(next)
+        completed += 1
       }
       setGalleryTagInput('')
-    } catch (caught) { setError(errorMessage(caught)) } finally { setGalleryAdding(false) }
+    } catch (caught) {
+      try { setGallery(await api.galleryList()) } catch { /* keep the last confirmed view */ }
+      setError(`${tt('gallery.tagsPartial', { count: completed, total: ids.length })}\n${errorMessage(caught)}`)
+    } finally { setGalleryAdding(false) }
   }
 
   const startEditingGalleryTags = (entry: HistoryEntry): void => {
@@ -2647,39 +3120,6 @@ export function ImageGenPanel(props: {
   const liveBoardCurrent = studioRun !== null && viewingGalleryEntry === null
     && (viewingEntry === null || viewingEntry.comparisonId === studioRun.id)
 
-  // Native listener: React's delegated wheel listener is passive, so the sheet
-  // cannot both prevent page scrolling and step the history reliably.
-  useEffect(() => {
-    const node = canvasBodyRef.current
-    if (node === null) return
-    const onWheel = (event: WheelEvent): void => {
-      if (viewingGalleryEntry !== null || filteredHistory.length < 2 || Math.abs(event.deltaY) < 8) return
-      event.preventDefault()
-      const now = performance.now()
-      if (now - historyWheelAt.current < 260) return
-      historyWheelAt.current = now
-      stepViewingHistory(event.deltaY > 0 ? 1 : -1)
-    }
-    node.addEventListener('wheel', onWheel, { passive: false })
-    return () => node.removeEventListener('wheel', onWheel)
-  }, [filteredHistory, viewingGalleryEntry, viewingHistoryId, images.length])
-
-  // The live board uses the same wheel gesture while it owns the canvas; the
-  // history grid's own listener is attached only when that grid is mounted.
-  useEffect(() => {
-    const node = liveBoardRef.current
-    if (node === null) return
-    const onWheel = (event: WheelEvent): void => {
-      if (viewingGalleryEntry !== null || filteredHistory.length < 2 || Math.abs(event.deltaY) < 8) return
-      event.preventDefault()
-      const now = performance.now()
-      if (now - historyWheelAt.current < 260) return
-      historyWheelAt.current = now
-      stepViewingHistory(event.deltaY > 0 ? 1 : -1)
-    }
-    node.addEventListener('wheel', onWheel, { passive: false })
-    return () => node.removeEventListener('wheel', onWheel)
-  }, [filteredHistory, viewingGalleryEntry, viewingHistoryId, liveBoardCurrent])
   const previewImage = preview === null ? null : preview.images[preview.index] ?? null
   const revisedPreviewPrompt = previewImage?.revisedPrompt
   const previewPrompt = (revisedPreviewPrompt?.trim() ? revisedPreviewPrompt : null)
@@ -2743,8 +3183,167 @@ export function ImageGenPanel(props: {
 
   // Render history into the shell sidebar so it remains a separate navigation
   // surface from both the image workspace and the native conversation.
+  const cancelCategoryDraft = () => {
+    setHistoryCategoryDraft(null)
+  }
+
+  const categoryDraft = historyCategoryDraft !== null && (
+    <div className={css.historyCategoryRow} data-history-category-draft="">
+      <div className={`${css.historyCategoryPick} ${css.historyCategoryRename}`}>
+        <Folder size={13} aria-hidden="true" />
+        <input autoFocus name="history-category" autoComplete="off" spellCheck={false} value={historyCategoryDraft}
+          maxLength={64} placeholder={tt('history.categoryNamePlaceholder')} aria-label={tt('history.categoryNamePlaceholder')}
+          disabled={historyCategoryBusy}
+          onChange={event => { setHistoryCategoryDraft(event.target.value) }}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return
+            event.preventDefault()
+            event.stopPropagation()
+            if (event.key === 'Enter') void submitHistoryCategoryDraft(historyCategoryDraft)
+            else cancelCategoryDraft()
+          }} />
+        <button type="button" aria-label={tt('history.categoryCreate')} title={tt('history.categoryCreate')}
+          disabled={historyCategoryBusy || historyCategoryDraft.trim() === ''} onClick={() => { void submitHistoryCategoryDraft(historyCategoryDraft) }}>
+          <Check size={13} aria-hidden="true" />
+        </button>
+        <button type="button" aria-label={tt('history.categoryCancel')} title={tt('history.categoryCancel')} disabled={historyCategoryBusy} onClick={cancelCategoryDraft}>
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  )
+
+  const renderHistoryCard = (group: HistoryGroup) => {
+    const entry = group.entries[0]!
+    const isComparison = group.models.length > 1
+    const isActive = group.entries.some(item => item.id === viewingHistoryId)
+    const imageCount = group.entries.reduce((total, item) => total + item.images.length, 0)
+    const hasVersions = group.entries.length > 1
+    const expanded = expandedHistoryGroups.has(group.key)
+    const selected = selectedHistoryGroups.has(group.key)
+    const displayTitle = entry.title?.trim() || entry.prompt
+    const startedAt = Math.min(...group.entries.map(item => item.createdAt))
+    const timestamp = formatTime(startedAt)
+    const kind = isComparison
+      ? tt('compare.title')
+      : entry.workflow === 'ecommerce'
+        ? [tt('ecommerce.short'), entry.projectName].filter(Boolean).join(' · ')
+        : tt(entry.mode === 'edit' ? 'mode.edit' : 'mode.text')
+    const metadata = [
+      isComparison ? group.models.join(' · ') : entry.model,
+      kind,
+      hasVersions && `${group.entries.length} ${tt('history.versions')}`,
+      `${imageCount} ${tt('history.images')}`,
+    ].filter(Boolean).join(' · ')
+    return (
+      <div
+        key={group.key}
+        className={css.historyItem}
+        data-active={isActive ? '' : undefined}
+        data-comparison={isComparison ? '' : undefined}
+        data-history-group={group.key}
+        data-history-group-kind={group.kind}
+        data-selecting={historySelectMode ? '' : undefined}
+        data-has-versions={hasVersions ? '' : undefined}
+        data-history-entry-ids={group.entries.map(item => item.id).join(',')}
+        data-dragging={historyDraggingKey === group.key ? '' : undefined}
+        draggable
+        onDragStart={event => { startHistoryDrag(event, group) }}
+        onDragEnd={() => { setHistoryDraggingKey(null); setHistoryDropCategory(null) }}
+      >
+        {historySelectMode ? (
+          <input
+            type="checkbox"
+            className={css.historyCheck}
+            data-history-group-select={group.key}
+            checked={selected}
+            aria-label={tt('history.selectGroup', { prompt: entry.prompt })}
+            onChange={() => { toggleHistoryGroupSelection(group.key) }}
+          />
+        ) : null}
+        <button
+          type="button"
+          className={css.historyMain}
+          data-dsh-imagegen-history-main=""
+          aria-current={isActive ? 'true' : undefined}
+          onClick={() => {
+            if (historySelectMode) toggleHistoryGroupSelection(group.key)
+            else void viewHistoryGroup(group)
+          }}
+          aria-keyshortcuts="F2"
+        >
+          {entry.images.length > 0 ? (
+            <img className={css.historyThumb} src={entry.images[0]!.url} alt="" width={62} height={62} loading="lazy" decoding="async" />
+          ) : (
+            <span className={css.historyThumbPlaceholder} />
+          )}
+          <span className={css.historyInfo}>
+            <span className={css.historyPromptRow}>
+              <span className={css.historyPrompt} data-history-title="" title={displayTitle}
+                onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); startHistoryTitleRename(group) }}>
+                {displayTitle}
+              </span>
+            </span>
+            <span className={css.historyMeta} title={metadata}>{metadata}</span>
+            <time className={css.historyTime} data-history-started-at="" dateTime={new Date(startedAt).toISOString()} title={timestamp}>
+              {timestamp.slice(0, 10)}<span>{timestamp.slice(10)}</span>
+            </time>
+          </span>
+        </button>
+        {historyTitleEditingKey === group.key && (
+          <form className={css.historyTitleEdit} data-history-title-edit={group.key}
+            onSubmit={event => { event.preventDefault(); void submitHistoryTitleRename(group) }}>
+            <input autoFocus name="history-title" autoComplete="off" spellCheck={false} value={historyTitleEditName} maxLength={200} placeholder={tt('history.titlePlaceholder')} aria-label={tt('history.titleEdit')}
+              readOnly={historyCategoryBusy}
+              onChange={event => { const name = event.target.value; if (historyTitleEditRef.current !== null) historyTitleEditRef.current.name = name; setHistoryTitleEditName(name) }}
+              onKeyDown={event => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); cancelHistoryTitleRename() } }} />
+            <button type="submit" aria-label={tt('history.categorySave')} title={tt('history.categorySave')}>
+              <Check size={13} aria-hidden="true" />
+            </button>
+            <button type="button" aria-label={tt('history.categoryCancel')} title={tt('history.categoryCancel')}
+              onClick={cancelHistoryTitleRename}>
+              <X size={13} aria-hidden="true" />
+            </button>
+          </form>
+        )}
+        {historySelectMode ? null : <span className={css.historyActions}>
+            {entry.images.length > 0 ? (
+              <HistoryActionsMenu
+                versions={hasVersions ? { expanded, toggle: () => toggleHistoryGroupExpanded(group.key) } : undefined}
+                conversationBusy={conversationBusy}
+                galleryAdding={galleryAdding}
+                onAddConversation={() => { void addHistoryEntryToConversation(entry) }}
+                onAddGallery={() => { void addHistoryEntryToGallery(entry) }}
+                onAddCanvas={() => { addEntryToCanvas('history', entry.id, 0) }}
+                categoryId={entry.categoryId}
+                categories={historyCategories.map(category => ({ id: category.id, name: category.name, depth: Math.min(historyCategoryDepth.get(category.id) ?? 0, HISTORY_CATEGORY_MAX_DEPTH) }))}
+                onAssignCategory={categoryId => { void assignHistoryToCategory(allGroupEntries(group).map(item => item.id), categoryId) }}
+              />
+            ) : null}
+            <button
+              type="button"
+              className={css.historyIconAction}
+              data-danger
+              data-history-delete=""
+              title={tt('history.delete')}
+              aria-label={tt('history.delete')}
+              onClick={() => { void deleteHistoryGroup(group) }}
+            >
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h11" /><path d="M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3" /><path d="M4.3 4.5l.6 8.1a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.1" /><path d="M6.7 7v4M9.3 7v4" /></svg>
+            </button>
+        </span>}
+        {hasVersions && expanded ? <div className={css.historyVersions} data-iteration-versions="">
+          {[...group.entries].reverse().map((version, index) => <button type="button" key={version.id} data-iteration-version={version.id}
+            onClick={() => { void viewHistoryGroup({ key: version.id, kind: 'single', entries: [version], models: [version.model] }) }}>
+            {tt('iteration.version', { version: index + 1 })}{version.parentId && group.entries.some(item => item.id === version.parentId) ? ` ← ${tt('iteration.version', { version: [...group.entries].reverse().findIndex(item => item.id === version.parentId) + 1 })}` : ''}
+          </button>)}
+        </div> : null}
+      </div>
+    )
+  }
+
   const historyPanel = (
-    <aside className={css.history} data-dsh-imagegen-history data-imagegen-private={privacyMode ? 'true' : undefined}>
+    <aside className={css.history} data-dsh-imagegen-history data-imagegen-private={privacyMode ? 'true' : undefined} onClick={handleHistoryBlankClick} onKeyDown={handleHistoryCategoryKeyDown}>
       {/* Takeover: the column is image-only, so its first control is the way
           back. Without the takeover the shell's own navigation is right above,
           and a second exit would just be noise. */}
@@ -2809,12 +3408,12 @@ export function ImageGenPanel(props: {
       </header>
 
       <div className={css.historyFilters}>
-        <input className={css.historySearch} value={historyQuery} onChange={event => { setHistoryQuery(event.target.value); goToHistoryPage(1) }} placeholder={tt('history.search')} aria-label={tt('history.search')} />
-        <Select value={historyModelFilter} onChange={value => { setHistoryModelFilter(value); goToHistoryPage(1) }} aria-label={tt('history.model')}>
+        <input className={css.historySearch} data-history-search="" name="history-search" autoComplete="off" value={historyQuery} onChange={event => { setHistoryQuery(event.target.value); revealHistoryMatches() }} placeholder={tt('history.search')} aria-label={tt('history.search')} />
+        <Select value={historyModelFilter} onChange={value => { setHistoryModelFilter(value); revealHistoryMatches() }} aria-label={tt('history.model')}>
           <option value="all">{tt('history.allModels')}</option>
           {[...new Set(history.flatMap(entry => modelsOfHistoryEntry(entry)))].map(option => <option key={option} value={option}>{option}</option>)}
         </Select>
-        <Select value={historyRatioFilter} onChange={value => { setHistoryRatioFilter(value); goToHistoryPage(1) }} aria-label={tt('history.ratio')}>
+        <Select value={historyRatioFilter} onChange={value => { setHistoryRatioFilter(value); revealHistoryMatches() }} aria-label={tt('history.ratio')}>
           <option value="all">{tt('history.allRatios')}</option>
           {[...new Set(history.map(entry => normalizeSize(entry.size)))].map(option => <option key={option} value={option}>{option}</option>)}
         </Select>
@@ -2828,122 +3427,137 @@ export function ImageGenPanel(props: {
           <button type="button" data-danger disabled={selectedHistoryGroups.size === 0} onClick={() => { void deleteSelectedHistoryGroups() }}>{tt('history.deleteSelected')}</button>
         </div>
       ) : null}
-
-      {historyReadError !== null && <div className={css.historyEmpty} role="status">{tt('history.loadFailed', { error: historyReadError })}</div>}
-      {filteredHistory.length === 0 ? (
-        historyReadError === null && <div className={css.historyEmpty}>{tt('history.empty')}</div>
-      ) : (
-        <div ref={historyListRef} className={css.historyList} data-history-list="" onWheel={event => { event.stopPropagation() }}>
-          {visibleHistoryGroups.map(group => {
-            const entry = group.entries[0]!
-            const isComparison = group.models.length > 1
-            const isActive = group.entries.some(item => item.id === viewingHistoryId)
-            const imageCount = group.entries.reduce((total, item) => total + item.images.length, 0)
-            const hasVersions = group.entries.length > 1
-            const expanded = expandedHistoryGroups.has(group.key)
-            const selected = selectedHistoryGroups.has(group.key)
-            return (
-              <div
-                key={group.key}
-                className={css.historyItem}
-                data-active={isActive ? '' : undefined}
-                data-comparison={isComparison ? '' : undefined}
-                data-history-group={group.key}
-                data-history-group-kind={group.kind}
-                data-selecting={historySelectMode ? '' : undefined}
-                data-has-versions={hasVersions ? '' : undefined}
-              >
-                {historySelectMode ? (
-                  <input
-                    type="checkbox"
-                    className={css.historyCheck}
-                    data-history-group-select={group.key}
-                    checked={selected}
-                    aria-label={tt('history.selectGroup', { prompt: entry.prompt })}
-                    onChange={() => { toggleHistoryGroupSelection(group.key) }}
-                  />
-                ) : null}
-                {hasVersions ? (
-                  <button
-                    type="button"
-                    className={css.historyExpand}
-                    data-history-expand={group.key}
-                    aria-expanded={expanded}
-                    aria-label={tt(expanded ? 'history.collapseGroup' : 'history.expandGroup')}
-                    title={tt(expanded ? 'history.collapseGroup' : 'history.expandGroup')}
-                    onClick={() => { toggleHistoryGroupExpanded(group.key) }}
-                  >
-                    <ChevronRight size={13} className={expanded ? css.historyExpandOpen : undefined} aria-hidden="true" />
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className={css.historyMain}
-                  data-dsh-imagegen-history-main=""
-                  aria-current={isActive ? 'true' : undefined}
-                  onClick={() => {
-                    if (historySelectMode) toggleHistoryGroupSelection(group.key)
-                    else void viewHistoryGroup(group)
-                  }}
+      <div ref={historyListRef} className={css.historyList} data-history-list="" onWheel={event => { event.stopPropagation() }}>
+        <section className={css.historyCategories} data-history-categories aria-label={tt('history.categories')} onClickCapture={captureCategoryPositions}>
+          <div className={css.historyCategoryFilters} data-history-category-filters="">
+            <div className={css.historyCategoryRow} data-active={selectedHistoryCategory === null ? '' : undefined}>
+              <button type="button" className={css.historyCategoryPick} data-history-category-all="" aria-pressed={selectedHistoryCategory === null} aria-label={tt('history.categoryAllLabel', { count: historyTaskCount })} title={tt('history.categoryAllHint')} onClick={() => { selectHistoryOverview(null) }}>
+                <LayoutGrid size={13} aria-hidden="true" />
+                <span className={css.historyCategoryName}>{tt('history.categoryAll')}</span>
+                <span className={css.historyCategoryCount}>{historyTaskCount}</span>
+              </button>
+            </div>
+            <div
+              className={css.historyCategoryRow}
+              data-active={selectedHistoryCategory === HISTORY_UNCATEGORIZED ? '' : undefined}
+              data-drop={historyDropCategory === HISTORY_UNCATEGORIZED_DROP ? '' : undefined}
+              {...historyCategoryDropProps(null)}
+            >
+              <button type="button" className={css.historyCategoryPick} data-history-category-uncategorized="" aria-pressed={selectedHistoryCategory === HISTORY_UNCATEGORIZED}
+                aria-label={tt('history.categoryFilterLabel', { name: tt('history.uncategorized'), count: historyUncategorizedTaskCount })}
+                title={tt('history.categoryDropAllHint')} onClick={() => { selectHistoryOverview(HISTORY_UNCATEGORIZED) }}>
+                <Inbox size={13} aria-hidden="true" />
+                <span className={css.historyCategoryName}>{tt('history.uncategorized')}</span>
+                <span className={css.historyCategoryCount}>{historyUncategorizedTaskCount}</span>
+              </button>
+            </div>
+          </div>
+          <div className={css.historyCategoriesHeader}>
+            <span className={css.historyCategoriesTitle}>{tt('history.myCategories')}</span>
+            <button
+              type="button"
+              className={css.historyCategoryNew}
+              data-history-category-new=""
+              disabled={historyCategoryBusy}
+              title={tt('history.categoryNewHint')}
+              onClick={() => {
+                cancelHistoryCategoryRename()
+                setHistoryCategoryDraft('')
+                setHistoryCategoryEditingId(null)
+                setHistoryCategoryError(null)
+              }}
+            >
+              <FolderPlus size={13} aria-hidden="true" />
+              <span>{tt('history.categoryNew')}</span>
+            </button>
+          </div>
+          <div className={css.historyCategoriesList} data-history-category-list="">
+            {categoryDraft}
+            {visibleHistoryCategories.map(({ category, depth, hasChildren, expanded }) => {
+              const count = historyCategoryCounts.get(category.id) ?? 0
+              const empty = !hasChildren && count === 0
+              const editing = historyCategoryEditingId === category.id
+              const rowIndent = Math.min(depth, HISTORY_CATEGORY_MAX_DEPTH) * HISTORY_CATEGORY_STEP
+              return <Fragment key={category.id}>
+                <div
+                  className={css.historyCategoryRow}
+                  data-active={selectedHistoryCategory === category.id ? '' : undefined}
+                  data-drop={historyDropCategory === category.id ? '' : undefined}
+                  data-depth={depth}
+                  style={{ paddingLeft: rowIndent }}
+                  {...historyCategoryDropProps(category.id)}
                 >
-                  {entry.images.length > 0 ? (
-                    <img className={css.historyThumb} src={entry.images[0]!.url} alt="" loading="lazy" decoding="async" />
-                  ) : (
-                    <span className={css.historyThumbPlaceholder} />
-                  )}
-                  <span className={css.historyInfo}>
-                    <span className={css.historyPromptRow}>
-                      {hasVersions || imageCount > 1 ? <span className={css.historyFolderIcon} aria-hidden="true"><Folder size={12} /></span> : null}
-                      <span className={css.historyPrompt}>{entry.prompt}</span>
-                    </span>
-                    <span className={css.historyMeta}>
-                      {isComparison
-                        ? tt('compare.title')
-                        : entry.workflow === 'ecommerce'
-                          ? `${tt('ecommerce.short')}${entry.projectName !== undefined && entry.projectName !== '' ? ` · ${entry.projectName}` : ''}`
-                          : tt(`mode.${entry.mode === 'edit' ? 'edit' : 'text'}` as const)}
-                      {' · '}{isComparison ? group.models.join(' · ') : entry.model}
-                      {hasVersions ? ` · ${group.entries.length} ${tt('history.versions')}` : ''}
-                      {' · '}{imageCount} {tt('history.images')}
-                    </span>
-                    <time className={css.historyTime} data-history-started-at="" dateTime={new Date(Math.min(...group.entries.map(item => item.createdAt))).toISOString()}>
-                      {tt('history.createdAt', { time: formatTime(Math.min(...group.entries.map(item => item.createdAt))) })}
-                    </time>
-                  </span>
-                </button>
-                {hasVersions && expanded ? <div className={css.historyVersions} data-iteration-versions="">
-                  {[...group.entries].reverse().map((version, index) => <button type="button" key={version.id} data-iteration-version={version.id}
-                    onClick={() => { void viewHistoryGroup({ key: version.id, kind: 'single', entries: [version], models: [version.model] }) }}>
-                    {tt('iteration.version', { version: index + 1 })}{version.parentId && group.entries.some(item => item.id === version.parentId) ? ` ← ${tt('iteration.version', { version: [...group.entries].reverse().findIndex(item => item.id === version.parentId) + 1 })}` : ''}
-                  </button>)}
-                </div> : null}
-                {historySelectMode ? null : <span className={css.historyActions}>
-                  {entry.images.length > 0 ? (
-                    <HistoryActionsMenu
-                      conversationBusy={conversationBusy}
-                      galleryAdding={galleryAdding}
-                      onAddConversation={() => { void addHistoryEntryToConversation(entry) }}
-                      onAddGallery={() => { void addHistoryEntryToGallery(entry) }}
-                      onAddCanvas={() => { addEntryToCanvas('history', entry.id, 0) }}
-                    />
-                  ) : null}
-                  <button
-                    type="button"
-                    className={css.historyIconAction}
-                    data-danger
-                    data-history-delete=""
-                    title={tt('history.delete')}
-                    aria-label={tt('history.delete')}
-                    onClick={() => { void deleteHistoryGroup(group) }}
-                  >
-                    <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h11" /><path d="M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3" /><path d="M4.3 4.5l.6 8.1a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.1" /><path d="M6.7 7v4M9.3 7v4" /></svg>
+                  <button type="button" className={css.historyCategoryCaret} data-history-category-caret={category.id}
+                    disabled={empty} aria-expanded={!empty && expanded}
+                    aria-label={tt(!empty && expanded ? 'history.categoryCollapse' : 'history.categoryExpand', { name: category.name })}
+                    onClick={() => {
+                      setCategoryExpansion(previous => new Map(previous).set(category.id, !expanded))
+                      setExpandedFolderCategories(previous => {
+                        const next = new Set(previous)
+                        if (expanded) next.delete(category.id)
+                        else next.add(category.id)
+                        return next
+                      })
+                      if (!expanded) selectHistoryCategory(category.id)
+                    }}>
+                    <ChevronRight size={13} aria-hidden="true" />
                   </button>
-                </span>}
-              </div>
-            )
-          })}
-        </div>
-      )}
+                  {editing ? (
+                    <form className={`${css.historyCategoryPick} ${css.historyCategoryRename}`} data-history-category-edit={category.id}
+                      onSubmit={event => { event.preventDefault(); void submitHistoryCategoryRename(category.id) }}>
+                      <Folder size={13} aria-hidden="true" />
+                      <input autoFocus name="history-category-rename" autoComplete="off" spellCheck={false} value={historyCategoryEditName} maxLength={64} aria-label={tt('history.categoryRename')}
+                        readOnly={historyCategoryBusy}
+                        onFocus={event => { event.currentTarget.select() }}
+                        onChange={event => {
+                          const name = event.target.value
+                          if (historyCategoryEditRef.current !== null) historyCategoryEditRef.current.name = name
+                          setHistoryCategoryEditName(name)
+                        }}
+                        onBlur={() => { void submitHistoryCategoryRename(category.id) }}
+                        onKeyDown={event => {
+                          if (event.key !== 'Escape' || event.nativeEvent.isComposing || historyCategoryBusy) return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          cancelHistoryCategoryRename()
+                        }} />
+                      <span className={css.historyCategoryCount}>{count}</span>
+                    </form>
+                  ) : <button type="button" className={css.historyCategoryPick} data-history-category={category.id} aria-pressed={selectedHistoryCategory === category.id} aria-label={tt('history.categoryFilterLabel', { name: category.name, count })} title={tt('history.categoryPickHint')} aria-keyshortcuts="F2"
+                    onClick={() => { selectHistoryCategory(category.id) }}
+                    onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); startHistoryCategoryRename(category) }}>
+                    <Folder size={13} aria-hidden="true" />
+                    <span className={css.historyCategoryName}>{category.name}</span>
+                    <span className={css.historyCategoryCount}>{count}</span>
+                  </button>}
+                  <span className={css.historyCategoryActions}>
+                    <button type="button" disabled={editing} data-danger data-history-category-delete={category.id} aria-label={tt('history.categoryDeleteNamed', { name: category.name })} title={tt('history.categoryDelete')}
+                      onClick={() => { setCategoryDeleteTarget(category) }}>
+                      <Trash2 size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                </div>
+                {expanded && folderSourceGroups.has(category.id) && (
+                  <div className={css.historyCategoryReveal} data-history-category-cards={category.id}>
+                    <div className={css.historyCategoryCards}>
+                      {folderSourceGroups.get(category.id)?.map(renderHistoryCard)}
+                    </div>
+                  </div>
+                )}
+              </Fragment>
+            })}
+            {historyCategories.length === 0 && historyCategoryDraft === null && <div className={css.historyCategoryEmpty}>{tt('history.categoryEmpty')}</div>}
+          </div>
+        </section>
+        {historyCategoryError !== null && <div className={css.historyCategoryError} role="status">{historyCategoryError}</div>}
+        {historyTitleError !== null && <div className={css.historyCategoryError} role="status">{historyTitleError}</div>}
+
+        {historyReadError !== null && <div className={css.historyEmpty} role="status">{tt('history.loadFailed', { error: historyReadError })}</div>}
+        {historyReadError === null && visibleHistoryGroups.length === 0 && (
+          <div className={css.historyEmpty}>{tt(historyHasFilters ? 'history.noMatches' : 'history.empty')}</div>
+        )}
+        {outsideGroups.map(renderHistoryCard)}
+      </div>
       {historyPageCount > 1 && (
         <nav className={css.historyPagination} aria-label={tt('history.pagination')}>
           <button type="button" aria-label={tt('history.previousPage')} title={tt('history.previousPage')}
@@ -3985,7 +4599,7 @@ export function ImageGenPanel(props: {
               </div>
             </section>
           ) : null}
-          {liveBoardCurrent && studioRun !== null && isGeneration ? <div ref={liveBoardRef} className={css.liveBoardWheel} data-history-wheel=""><StudioResults key={studioRun.id} run={studioRun} tasks={tasks} groups={modeGroups} busy={studioBusy} privacyMode={privacyMode}
+          {liveBoardCurrent && studioRun !== null && isGeneration ? <div className={css.liveBoardWheel} data-history-wheel=""><StudioResults key={studioRun.id} run={studioRun} tasks={tasks} groups={modeGroups} busy={studioBusy} privacyMode={privacyMode}
             onRetry={slot => { void retryStudioSlot(studioRun, slot) }} onAppend={choice => { void appendStudioModel(studioRun, choice) }}
             onPreview={(images, index) => openPreview(images, index, studioRun.prompt)} onCopy={image => { void copyImage(image) }}
             onShare={privacyMode ? undefined : setShareImage}
@@ -4024,7 +4638,7 @@ export function ImageGenPanel(props: {
           ) : null}
 
           {!liveBoardCurrent && isGeneration && !historyLoading && !generating && images.length > 0 ? (
-            <div ref={canvasBodyRef} className={css.canvasBody} data-history-wheel="">
+            <div className={css.canvasBody} data-history-wheel="">
               <div className={css.canvasMeta}>
                 <span>{tt('canvas.images', { count: images.length })}</span>
                 {viewingEntry !== null || viewingGalleryEntry !== null ? (
@@ -4271,6 +4885,24 @@ export function ImageGenPanel(props: {
 
       {active && statsOpen ? <HistoryStatsDialog entries={history} api={api} configured={shareConfigured} onClose={() => { setStatsOpen(false) }} /> : null}
       {active && !privacyMode && shareImage !== null ? <ImageShareDialog source={shareImage} api={api} configured={shareConfigured} onClose={() => { setShareImage(null) }} /> : null}
+      {active && categoryDeleteTarget !== null && createPortal(
+        <dialog ref={categoryDialog} className={folderDialogCss.dialog} role="alertdialog"
+          aria-label={tt('history.categoryDelete')} aria-describedby="dsh-imagegen-category-delete-message"
+          onCancel={() => setCategoryDeleteTarget(null)}
+          onClick={event => { if (event.target === event.currentTarget) setCategoryDeleteTarget(null) }}>
+          <div className={folderDialogCss.form}>
+            <h2>{tt('history.categoryDelete')}</h2>
+            <p id="dsh-imagegen-category-delete-message">{tt('history.categoryDeleteConfirm', { name: categoryDeleteTarget.name })}</p>
+            <footer>
+              <button type="button" data-category-confirm-cancel="" onClick={() => setCategoryDeleteTarget(null)}>{tt('history.categoryCancel')}</button>
+              <button type="button" className={folderDialogCss.primary} data-danger data-category-confirm-delete="" disabled={historyCategoryBusy}
+                onClick={() => {
+                  setCategoryDeleteTarget(null)
+                  void removeHistoryCategory(categoryDeleteTarget)
+                }}>{tt('history.categoryDelete')}</button>
+            </footer>
+          </div>
+        </dialog>, document.body)}
       {active && galleryFolderDialog !== null ? <GalleryFolderDialog state={galleryFolderDialog} folders={galleryFolders}
         onFolders={changeGalleryFolders} onSave={addToGallery} onClose={() => { setGalleryFolderDialog(null) }} /> : null}
 

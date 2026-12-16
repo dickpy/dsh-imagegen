@@ -5,8 +5,9 @@
  * bundle:
  *  - the shipped shell, where the collapse control is a sibling of the brand
  *    inside the logo row: the takeover hides the panel list and the New Session
- *    row but keeps the band and the brand, so the history never starts under the
- *    window buttons and the control keeps its home in that row;
+ *    row and the settings / More foot, but keeps the band and the brand, so the
+ *    history never starts under the window buttons, the control keeps its home
+ *    in that row, and the history reaches the bottom edge;
  *  - the dsh-islands-ui grid, whose leading band and brand row must survive the
  *    takeover for the same reason.
  *
@@ -63,26 +64,38 @@ try {
   const doc = takeover.document
   const window = takeover.window
   const style = (element) => window.getComputedStyle(element)
+  const cssText = [...doc.querySelectorAll('style')].map(sheet => sheet.textContent).join('\n')
 
   assert.equal(doc.documentElement.getAttribute(TAKEOVER_ATTR), '', 'the takeover attribute drives the stylesheet')
 
   // Markers are resolved from our own launcher icon, so a skin that names
   // nothing still gets them; the fixture names its list `host_panelList`.
   const panelList = doc.querySelector('.host_panelList')
+  const imageEntry = doc.querySelector('.host_panelEntry')
   const logo = doc.querySelector('.host_logoRow')
   const brand = doc.querySelector('.host_brand')
   const toggle = doc.querySelector('[data-sidebar-toggle]')
   assert.equal(panelList.getAttribute(PANEL_LIST_ATTR), '', 'the panel list is marked from the launcher row')
+  assert.equal(imageEntry.hasAttribute(PANEL_LIST_ATTR), false, 'the entry with its own unpin control is not mistaken for the list')
   const newSessionRow = doc.querySelector('.host_newSessionRow')
   assert.equal(newSessionRow.getAttribute(CHROME_ATTR), '', 'the New Session row is chrome')
+  const foot = doc.querySelector('.host_footArea')
+  assert.equal(foot.getAttribute(CHROME_ATTR), '', 'the settings / More foot is chrome')
   assert.equal(style(panelList).display, 'none', 'the panel list steps aside')
   assert.equal(style(newSessionRow).display, 'none', 'the New Session row steps aside')
+  assert.ok(cssText.includes('html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-sidebar-chrome]'), 'the takeover rule hides every marked chrome row, including the foot')
+  const historyHost = doc.querySelector('[data-dsh-imagegen-history-host]')
+  assert.equal(style(historyHost).paddingBottom, '0px', 'the history host drops its bottom inset in takeover')
+  doc.documentElement.setAttribute('data-windows-titlebar', '')
+  const sidebarRoot = doc.querySelector('[data-dsh-imagegen-sidebar-root]')
+  assert.equal(style(sidebarRoot).paddingTop, '0px', 'the Windows takeover starts directly under the native caption')
+  assert.equal(style(sidebarRoot).paddingBottom, '0px', 'the Windows takeover meets the window bottom edge')
+  assert.equal(style(doc.querySelector('.host_scrollRegion')).marginTop, '0px', 'the scroll region tucks under the hidden New Session row')
 
   // The top chrome stays put: hiding it (v1.22.0) put the takeover header under
   // the macOS traffic lights and dropped the DSH logo. jsdom cannot evaluate the
   // plugin's :has() allow-list, so the proof here is that no rule hides the band
   // or the brand any more and the control keeps its home in the brand row.
-  const cssText = [...doc.querySelectorAll('style')].map(sheet => sheet.textContent).join('\n')
   assert.ok(!cssText.includes('data-dsh-imagegen-sidebar-brand'), 'no rule hides the brand identity any more')
   assert.ok(!cssText.includes('data-dsh-imagegen-toggle-host'), 'the collapse control is no longer floated out of its row')
   assert.equal(logo.hasAttribute(CHROME_ATTR), false, 'the brand row is not hidden by the takeover')
@@ -116,6 +129,9 @@ try {
   // change anything. The row keeps its own place.
   assert.equal(host.window.getComputedStyle(host.document.querySelector('.host_logoRow')).position, 'relative', 'the logo row keeps its own box when the takeover is off')
   assert.equal(host.document.querySelector('.host_panelList').getAttribute(PANEL_LIST_ATTR), '', 'markers exist but are inert without the attribute')
+  const hostFoot = host.document.querySelector('.host_footArea')
+  assert.equal(hostFoot.getAttribute(CHROME_ATTR), '', 'the foot marker exists without the attribute')
+  assert.equal(host.window.getComputedStyle(host.document.querySelector('.host_scrollRegion')).marginTop, '4px', 'the shell spacing stays while the takeover is off')
   assert.deepEqual(host.errors, [])
   host.dom.window.close()
 
@@ -127,6 +143,7 @@ try {
   const rows = islands.window.getComputedStyle(islandsRoot).gridTemplateRows.trim().split(/\s+/).slice(0, 2)
   assert.deepEqual(rows, ['8px', '36px'], `the skin keeps its leading band and brand row, so the history never starts under the window buttons (got ${rows.join(' ')})`)
   assert.notEqual(islands.window.getComputedStyle(islandsDoc.querySelector('.host_logoRow')).position, 'absolute', 'the skin brand row keeps its place instead of being floated')
+  assert.equal(islandsDoc.querySelector('.host_footArea').getAttribute(CHROME_ATTR), '', 'the islands foot is marked as takeover chrome too')
   assert.deepEqual(islands.errors, [])
   islands.dom.window.close()
 
@@ -140,7 +157,23 @@ try {
   assert.deepEqual(emptyBrand.errors, [])
   emptyBrand.dom.window.close()
 
-  console.log('PASS sidebar takeover DOM E2E: markers, panel list and New Session hidden, brand row and collapse control kept, islands band preserved, empty brand band collapsed, exit wired')
+  /* ------------------------------------ empty brand row on the Windows caption */
+  const emptyWindows = await openPage('?takeover&emptybrand')
+  await emptyWindows.waitFor(() => emptyWindows.document.querySelector('[data-sidebar-back]') !== null, 'the takeover header renders with an empty brand row')
+  const emptyDoc = emptyWindows.document
+  const emptyLogo = emptyDoc.querySelector('.host_logoRow')
+  const emptyToggle = emptyDoc.querySelector('[data-sidebar-toggle]')
+  emptyDoc.documentElement.setAttribute('data-windows-titlebar', '')
+  assert.equal(emptyLogo.getAttribute(CHROME_ATTR), '', 'the empty brand row is marked chrome')
+  assert.equal(emptyWindows.window.getComputedStyle(emptyLogo).display, 'block', 'the Windows empty brand row collapses instead of vanishing')
+  assert.equal(emptyWindows.window.getComputedStyle(emptyLogo).height, '0px', 'the empty brand band costs no height')
+  assert.notEqual(emptyWindows.window.getComputedStyle(emptyToggle).display, 'none', 'the caption sidebar toggle survives the collapse')
+  assert.equal(emptyToggle.parentElement, emptyLogo, 'the toggle keeps its home in the brand row')
+  assert.equal(emptyWindows.window.getComputedStyle(emptyToggle).zIndex, '80', 'the toggle paints above the history surface')
+  assert.deepEqual(emptyWindows.errors, [])
+  emptyWindows.dom.window.close()
+
+  console.log('PASS sidebar takeover DOM E2E: markers, panel list, New Session and foot hidden, brand row and collapse control kept, islands band preserved, empty brand band collapsed, exit wired')
 } finally {
   await new Promise(resolve => server.close(resolve))
 }

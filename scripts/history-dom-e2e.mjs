@@ -79,7 +79,7 @@ try {
   assert.equal(page.images().length, 0, 'the old board is cleared before hydration')
   assert.equal(page.document.querySelector('[data-studio-run]'), null)
   await page.expectImage('text-a')
-  assert.equal(page.history('text-a').querySelector('time').dateTime, new Date(entries[0].createdAt).toISOString())
+  assert.equal(page.history('text-a').closest('[data-history-group]').querySelector('time').dateTime, new Date(entries[0].createdAt).toISOString())
   // Many providers never send revisedPrompt. Persisted original input must
   // remain copyable; Chromium can expose clipboard.writeText but deny writes.
   let fallbackCopy = ''

@@ -191,6 +191,9 @@ export const HISTORY_API = {
   append: '/api/dsh-imagegen/history/append',
   remove: '/api/dsh-imagegen/history/remove',
   clear: '/api/dsh-imagegen/history/clear',
+  categories: '/api/dsh-imagegen/history/categories',
+  assign: '/api/dsh-imagegen/history/assign',
+  title: '/api/dsh-imagegen/history/title',
   image: '/api/dsh-imagegen/history/image',
 } as const
 
@@ -1106,6 +1109,8 @@ export interface ProductSetDraft {
 export interface GenerateRequest extends EcommerceTaskMeta, IterationMeta {
   /** Text-to-image or image-to-image; channel configuration controls the endpoint. */
   mode: GenerateMode
+  /** Folder the new history task lands in; omitted for the uncategorized list. */
+  categoryId?: string
   /**
    * User-facing model name (an alias from the channel's model catalog). The
    * host maps it onto the configured channel and fills `upstream` with the
@@ -1349,6 +1354,18 @@ export interface IterationMeta {
   threadId?: string
 }
 
+/** One user-created folder in image history. */
+export interface HistoryCategory {
+  id: string
+  name: string
+  createdAt: number
+  /** Parent category for a nested folder; absent means top level. */
+  parentId?: string
+}
+
+/** Maximum zero-based nesting depth for a history category. */
+export const HISTORY_CATEGORY_MAX_DEPTH = 3
+
 export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   refs?: HistoryImageRef[]
   id: string
@@ -1356,6 +1373,8 @@ export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   mode: GenerateMode
   model: string
   prompt: string
+  /** User-edited display title; absent means the prompt is the title. */
+  title?: string
   size: string
   quality: string
   detail: string
@@ -1375,12 +1394,15 @@ export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
   comparisonId?: string
   /** Model aliases included in the comparison run. */
   comparisonModels?: string[]
+  /** User-created history category; absent means uncategorized. */
+  categoryId?: string
   canvas?: CanvasTaskMeta
 }
 
 /** A history entry the client submits for persistence (images still carry base64). */
 export interface HistoryEntryInput extends EcommerceTaskMeta, IterationMeta {
   refs?: GeneratedImage[]
+  categoryId?: string
   id: string
   createdAt: number
   mode: GenerateMode

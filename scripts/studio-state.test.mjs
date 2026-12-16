@@ -91,12 +91,13 @@ test('runtime annotates returned pixels and model/channel even when requested 4K
   let saved
   t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ b64_json: png }] }))
   const runtime = new ImageGenerationRuntime(() => ({ defaultChannelId: 'one', channels: [{ ...upstream, id: 'one', name: 'Provider A', models: [] }] }), { append: async entry => { saved = entry; return [] } })
-  const result = await runtime.run({ ...request, image: undefined, images: undefined, mask: undefined, mode: 'text', n: 1 })
+  const result = await runtime.run({ ...request, image: undefined, images: undefined, mask: undefined, mode: 'text', n: 1, categoryId: 'cat-runtime' })
   assert.equal(result.images[0].width, 1)
   assert.equal(result.images[0].height, 1)
   assert.equal(result.images[0].model, 'gpt-image-2')
   assert.equal(result.images[0].channel, 'Provider A')
   assert.deepEqual(saved.images, result.images)
+  assert.equal(saved.categoryId, 'cat-runtime', 'the runtime files the task into the requested folder')
 })
 
 test('route forwards masks to tasks while poll summaries never carry image or mask bytes', async () => {
@@ -105,11 +106,12 @@ test('route forwards masks to tasks while poll summaries never carry image or ma
   const route = routes.find(route => route.path.endsWith('/tasks/submit'))
   assert.ok(route)
   // The queue may fail for absent channels; it must still retain the original mask for retry.
-  const req = Readable.from([Buffer.from(JSON.stringify(request))]); Object.assign(req, { headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, method: 'POST' })
+  const req = Readable.from([Buffer.from(JSON.stringify({ ...request, categoryId: 'cat-route' }))]); Object.assign(req, { headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, method: 'POST' })
   let response
   await route.handler(req, { writeHead() {}, end(text) { response = JSON.parse(text) } })
   assert.equal(response.ok, true)
   assert.equal(runtime.queue.get(response.task.id).request.mask, image)
+  assert.equal(runtime.queue.get(response.task.id).request.categoryId, 'cat-route', 'task submission keeps the selected category')
   const summary = runtime.queue.summaries()[0]
   assert.equal(summary.request.mask, undefined)
   assert.equal(summary.request.image, undefined)

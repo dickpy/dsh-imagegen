@@ -50,6 +50,15 @@ try {
     await dialog.getByRole('button', { name: '保存', exact: true }).click()
     await dialog.waitFor({ state: 'hidden' })
   }
+  const galleryRoutes = routes.filter(route => route.path.endsWith('/gallery/tags'))
+  let failedTag = ''
+  await page.route('**/api/dsh-imagegen/gallery/tags', async route => {
+    if (failedTag !== '' && route.request().postDataJSON().id === failedTag) {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: false, code: 'gallery-failed', message: 'fixture tag failure' }) })
+    }
+    return route.fallback()
+  })
+  assert.equal(galleryRoutes.length, 1, 'the fixture exposes the real gallery tag route')
 
   await openSave(page.locator('[data-studio-slot]').first())
   await chooseDestination('新建目录…')
@@ -126,6 +135,20 @@ try {
   assert.equal(await button('待选').count(), 0)
   assert.equal(await button('未分类').getAttribute('aria-pressed'), 'true')
   assert.equal(await thumbnails.count(), 2)
+  const diskBeforeTags = JSON.parse(await readFile(path.join(root, 'dsh-imagegen/gallery/index.json'), 'utf8'))
+  const selectedIds = diskBeforeTags.entries.map(entry => entry.id)
+  const first = diskBeforeTags.entries.find(entry => entry.id === selectedIds[0])
+  const second = diskBeforeTags.entries.find(entry => entry.id === selectedIds[1])
+  failedTag = second.id
+  await thumbnails.nth(0).getByRole('checkbox').check()
+  await thumbnails.nth(1).getByRole('checkbox').check()
+  await page.getByRole('textbox', { name: '标签，用逗号分隔' }).fill('批量标签')
+  await button('添加标签').click()
+  await page.getByText('已为 1/2 张图片添加标签，其余未保存。').waitFor()
+  const diskAfterTags = JSON.parse(await readFile(path.join(root, 'dsh-imagegen/gallery/index.json'), 'utf8'))
+  assert.deepEqual(diskAfterTags.entries.find(entry => entry.id === first.id).tags, [...(first.tags ?? []), '批量标签'])
+  assert.deepEqual(diskAfterTags.entries.find(entry => entry.id === second.id).tags, second.tags ?? [])
+  assert.match(await thumbnails.nth(0).innerText(), /批量标签/, 'the successful tag is visible after a partial failure')
   assert.deepEqual(errors, [])
   console.log('Chromium gallery folders passed: live and history saves, deduplication, filters, rename, batch move, and durable folder deletion.')
 } finally {
