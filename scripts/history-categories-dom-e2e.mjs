@@ -176,12 +176,15 @@ try {
   filteredPage.click(generateButton)
   await filteredPage.waitFor(() => requests.some(request => request.prompt === '分类内生成'), 'the folder generation is submitted')
   assert.equal(requests.find(request => request.prompt === '分类内生成')?.categoryId, 'cat-1', 'the new task lands in the selected folder: ' + JSON.stringify(requests.find(request => request.prompt === '分类内生成')))
+  await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-history-category-cards="cat-1"]'), 'submitting the task opens its target folder')
 
   // A blank click clears the folder; the next run goes to the normal list.
   const beforeBlank = [...filteredPage.document.querySelectorAll('[data-history-group]')]
+  assert.ok(beforeBlank.length > 0, 'the selected folder shows its cards before deselection')
   filteredPage.click(filteredPage.document.querySelector('[data-history-list]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-history-category-all]').getAttribute('aria-pressed') === 'true', 'blank space clears the folder selection')
-  assert.deepEqual([...filteredPage.document.querySelectorAll('[data-history-group]')], beforeBlank)
+  const afterBlank = [...filteredPage.document.querySelectorAll('[data-history-group]')]
+  assert.deepEqual(afterBlank.map(node => node.getAttribute('data-history-group')), beforeBlank.map(node => node.getAttribute('data-history-group')))
   setPrompt('空白处生成')
   filteredPage.click(generateButton)
   await filteredPage.waitFor(() => requests.some(request => request.prompt === '空白处生成'), 'the root generation is submitted')
