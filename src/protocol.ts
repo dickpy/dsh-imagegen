@@ -1109,6 +1109,8 @@ export interface ProductSetDraft {
 export interface GenerateRequest extends EcommerceTaskMeta, IterationMeta {
   /** Text-to-image or image-to-image; channel configuration controls the endpoint. */
   mode: GenerateMode
+  /** Folder the new history task lands in; omitted for the uncategorized list. */
+  categoryId?: string
   /**
    * User-facing model name (an alias from the channel's model catalog). The
    * host maps it onto the configured channel and fills `upstream` with the
@@ -1400,6 +1402,7 @@ export interface HistoryEntry extends EcommerceTaskMeta, IterationMeta {
 /** A history entry the client submits for persistence (images still carry base64). */
 export interface HistoryEntryInput extends EcommerceTaskMeta, IterationMeta {
   refs?: GeneratedImage[]
+  categoryId?: string
   id: string
   createdAt: number
   mode: GenerateMode

@@ -466,6 +466,7 @@ export async function appendHistory(input: HistoryEntryInput): Promise<HistoryEn
       images: storedImages,
       refs: storedRefs,
       ...lineage,
+      ...input.categoryId === undefined ? {} : { categoryId: input.categoryId },
       ...input.refName === undefined ? {} : { refName: input.refName },
       ...input.channelId === undefined ? {} : { channelId: input.channelId },
       ...input.channel === undefined ? {} : { channel: input.channel },

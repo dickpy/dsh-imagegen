@@ -90,6 +90,7 @@ export class ImageGenerationRuntime {
             return match ? [{ mime: match[1]!, b64: match[2]! }] : []
           }),
         } : {}),
+        ...request.categoryId === undefined ? {} : { categoryId: request.categoryId },
         ...request.refName === undefined ? {} : { refName: request.refName },
         ...request.channelId === undefined ? {} : { channelId: request.channelId },
         ...request.channel === undefined ? {} : { channel: request.channel },

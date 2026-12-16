@@ -48,6 +48,19 @@ test('category routes create, assign, list and delete through the built host bun
   } })
   assert.equal(appended.body.ok, true)
 
+  // A generation can be appended directly into a folder.
+  const directCategory = await invoke(categories, { op: 'create', name: ' 直接归类 ' })
+  const direct = await invoke(append, { entry: {
+    id: 'route-direct', createdAt: Date.now(), mode: 'text', model: 'gpt-image-2', prompt: 'direct folder',
+    size: '1:1', quality: '1k', detail: '', n: 1, categoryId: directCategory.body.category.id,
+    images: [{ b64: PNG, mime: 'image/png' }],
+  } })
+  assert.equal(direct.body.ok, true)
+  const historyList = routes.find(route => route.path.endsWith('/history/list'))
+  const rows = await invoke(historyList, {})
+  assert.equal(rows.body.entries.find(row => row.id === 'route-direct')?.categoryId, directCategory.body.category.id, JSON.stringify(rows.body.entries.map(e=>[e.id,e.categoryId])))
+  await invoke(categories, { op: 'delete', id: directCategory.body.category.id })
+
   const created = await invoke(categories, { op: 'create', name: ' 角色 ' })
   assert.equal(created.body.ok, true)
   assert.equal(created.body.category.name, '角色')
@@ -58,18 +71,18 @@ test('category routes create, assign, list and delete through the built host bun
   assert.equal((await invoke(categories, { op: 'list' })).body.categories.length, 2)
 
   const assigned = await invoke(assign, { ids: ['route-entry'], categoryId: childId })
-  assert.equal(assigned.body.entries[0].categoryId, childId)
+  assert.equal(assigned.body.entries.find(entry => entry.id === 'route-entry')?.categoryId, childId)
   assert.equal((await invoke(assign, { ids: [], categoryId })).body.code, 'bad-request')
 
   const deleted = await invoke(categories, { op: 'delete', id: categoryId })
-  assert.equal(deleted.body.entries[0].categoryId, childId)
+  assert.equal(deleted.body.entries.find(entry => entry.id === 'route-entry')?.categoryId, childId)
   assert.equal(deleted.body.categories.find(category => category.id === childId)?.parentId, undefined)
 
   const deletedChild = await invoke(categories, { op: 'delete', id: childId })
-  assert.equal(deletedChild.body.entries[0].categoryId, undefined)
+  assert.equal(deletedChild.body.entries.find(entry => entry.id === 'route-entry')?.categoryId, undefined)
   assert.equal(deletedChild.body.categories.length, 0)
 
   const renamed = await invoke(title, { ids: ['route-entry'], title: '自定义标题' })
-  assert.equal(renamed.body.entries[0].title, '自定义标题')
-  assert.equal((await invoke(title, { ids: ['route-entry'], title: '' })).body.entries[0].title, undefined)
+  assert.equal(renamed.body.entries.find(entry => entry.id === 'route-entry')?.title, '自定义标题')
+  assert.equal((await invoke(title, { ids: ['route-entry'], title: '' })).body.entries.find(entry => entry.id === 'route-entry')?.title, undefined)
 })

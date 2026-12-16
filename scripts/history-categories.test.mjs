@@ -144,3 +144,10 @@ test('an index write failure does not orphan history assignments', async () => {
   assert.equal((await listHistory())[0].categoryId, category.category.id)
   assert.ok((await listHistoryCategories()).some(item => item.id === category.category.id))
 })
+
+test('a new generation can be appended straight into a category', async () => {
+  const category = await createHistoryCategory('直接归类')
+  await appendHistory({ ...entry, id: 'entry-direct', categoryId: category.category.id })
+  const saved = (await listHistory()).find(item => item.id === 'entry-direct')
+  assert.equal(saved?.categoryId, category.category.id)
+})

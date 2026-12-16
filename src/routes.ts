@@ -391,6 +391,7 @@ function parseGenerateRequest(body: Record<string, unknown>): GenerateRequest | 
     ...Array.isArray(body.images)
       ? { images: body.images.filter((item): item is string => typeof item === 'string' && item !== '') }
       : {},
+    ...typeof body.categoryId === 'string' && body.categoryId.trim() !== '' && body.categoryId.length <= 200 ? { categoryId: body.categoryId.trim() } : {},
     ...typeof body.parentId === 'string' && body.parentId.length <= 200 ? { parentId: body.parentId } : {},
     ...Number.isInteger(body.parentImageIndex) && Number(body.parentImageIndex) >= 0 ? { parentImageIndex: Number(body.parentImageIndex) } : {},
     ...typeof body.refName === 'string' && body.refName !== '' ? { refName: body.refName } : {},
@@ -498,6 +499,7 @@ function parseHistoryEntryInput(body: Record<string, unknown>): HistoryEntryInpu
     n: entry.n,
     images,
     ...typeof entry.refName === 'string' ? { refName: entry.refName } : {},
+    ...typeof entry.categoryId === 'string' && entry.categoryId !== '' ? { categoryId: entry.categoryId } : {},
     ...typeof entry.channelId === 'string' ? { channelId: entry.channelId } : {},
     ...typeof entry.channel === 'string' ? { channel: entry.channel } : {},
     ...typeof entry.comparisonId === 'string' ? { comparisonId: entry.comparisonId } : {},

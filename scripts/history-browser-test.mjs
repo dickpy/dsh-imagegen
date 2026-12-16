@@ -38,7 +38,7 @@ try {
   await liveWheel.hover()
   await page.mouse.wheel(0, 300)
   await page.waitForTimeout(320)
-  await expectImage('text-a')
+  await expectImage('live')
 
   // #79: the native tree can have a small intrinsic/max height and an outer
   // wheel interceptor. History must fill the sidebar and own scroll gestures.
@@ -76,6 +76,16 @@ try {
     assert.ok(geometry.width >= width - 60, JSON.stringify(geometry))
     assert.ok(Math.abs(geometry.innerWidth - geometry.contentWidth) < 1, 'container-query content fills the button content box')
     assert.equal(geometry.labelFits, true, 'the full native action label stays inside the button')
+    const card = page.locator('[data-history-entry-ids="text-a"]')
+    const controls = await Promise.all(['[data-history-started-at]', '[data-history-actions-toggle]', '[data-history-delete]'].map(selector => card.locator(selector).boundingBox()))
+    const centers = controls.map(rect => rect.y + rect.height / 2)
+    assert.ok(Math.max(...centers) - Math.min(...centers) < 1, 'date and actions share a row')
+    assert.ok(controls[0].x + controls[0].width <= controls[1].x, 'the timestamp fits before the actions')
+    const thumb = await card.locator('img').boundingBox()
+    const info = await card.locator('[data-history-started-at]').locator('..').boundingBox()
+    assert.equal(thumb.y, info.y)
+    assert.equal(thumb.height, info.height, 'the thumbnail matches all three lines')
+    assert.ok(controls[0].x >= thumb.x + thumb.width, 'the timestamp stays beside the thumbnail')
   }
   await page.getByRole('button', { name: '新建会话', exact: true }).click()
   assert.equal(await page.evaluate(() => window.nativeSessions), 1)
@@ -95,9 +105,10 @@ try {
   assert.equal(await page.locator('[data-studio-run]').count(), 0)
   assert.equal(await resultImages().count(), 0, 'old task images never wear the new selection highlight')
   await expectImage('text-a')
-  const time = await row('text-a').locator('[data-history-started-at]').getAttribute('datetime')
+  const startedAt = page.locator('[data-history-entry-ids="text-a"] [data-history-started-at]')
+  const time = await startedAt.getAttribute('datetime')
   assert.equal(time, new Date(entries[0].createdAt).toISOString())
-  assert.match(await row('text-a').innerText(), /2026-11-13/)
+  assert.match(await startedAt.textContent(), /^2026-11-13 \d{2}:\d{2}$/)
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await resultImages().click()
   const copyPrompt = page.locator('[data-copy-preview-prompt]')
@@ -114,7 +125,7 @@ try {
   await resultWheel.hover()
   await page.mouse.wheel(0, 300)
   await page.waitForTimeout(320)
-  await expectImage('text-b')
+  await expectImage('text-a')
   await page.mouse.wheel(0, -300)
   await page.waitForTimeout(320)
   await expectImage('text-a')
@@ -226,9 +237,11 @@ try {
   await crossPageWheel.hover()
   await page.mouse.wheel(0, 300)
   await page.waitForTimeout(450)
-  assert.equal(await pageNumber.inputValue(), '1', 'wheel navigation follows a record onto the first page')
+  assert.equal(await pageNumber.inputValue(), '3', 'wheel over the result does not change the history page')
   const currentHistoryRow = page.locator('[data-dsh-imagegen-history-main][aria-current="true"]')
   await currentHistoryRow.waitFor()
+  assert.match(await currentHistoryRow.innerText(), /Archive record 16/, 'wheel over the result keeps the selected record')
+  await page.waitForFunction(() => document.querySelector('[data-dsh-imagegen-history-main][aria-current="true"]') !== null)
   const [historyListRect, currentRowRect] = await Promise.all([historyList.boundingBox(), currentHistoryRow.boundingBox()])
   assert.ok(currentRowRect.y >= historyListRect.y - 1 && currentRowRect.y + currentRowRect.height <= historyListRect.y + historyListRect.height + 1, 'the active history row is scrolled into view after the page change')
   await page.screenshot({ path: fileURLToPath(new URL('../.test-artifacts/history-pagination.png', import.meta.url)) })
@@ -241,11 +254,15 @@ try {
   await pager.waitFor()
   assert.equal(await pageNumber.inputValue(), '1')
   assert.equal(await archivedRow.count(), 0)
-  await nextPage.click()
   await page.getByRole('button', { name: '比例筛选' }).click()
   await page.getByRole('option', { name: '3:2', exact: true }).click()
   await pager.waitFor({ state: 'hidden' })
   assert.equal(await archivedRow.count(), 1, 'ratio filtering applies before pagination')
+  await page.getByRole('button', { name: '比例筛选' }).click()
+  await page.getByRole('option', { name: '全部比例', exact: true }).click()
+  await pager.waitFor()
+  await page.getByRole('button', { name: '模型筛选' }).click()
+  await page.getByRole('option', { name: '全部模型', exact: true }).click()
   assert.deepEqual(errors, [])
   console.log('PASS history pagination Chromium: fixed footer, wheel position reset, direct jump, global search and ratio filter')
 
@@ -337,9 +354,14 @@ try {
     { ...entries[0], id: 'layout-mixed', prompt: 'Legacy mixed pair', createdAt: Date.now() - 1, n: 2, images: [first, portrait] },
     { ...entries[0], id: 'layout-portraits', prompt: 'Legacy portrait trio', createdAt: Date.now() - 2, n: 3, images: [portrait, portraitB, portraitC] },
   )
+  await page.reload()
   await page.setViewportSize({ width: 1440, height: 840 })
   await page.goto(base)
-  await page.getByRole('button', { name: /Legacy wide pair/ }).click()
+  await page.getByRole('spinbutton', { name: '页码' }).fill('1').catch(() => {})
+  await page.getByRole('spinbutton', { name: '页码' }).press('Enter').catch(() => {})
+  await page.locator('[data-dsh-imagegen-history-main]').first().waitFor()
+  await page.locator('[data-dsh-imagegen-history-main]').filter({ hasText: 'Legacy wide pair' }).waitFor()
+  await page.locator('[data-dsh-imagegen-history-main]').filter({ hasText: 'Legacy wide pair' }).click()
   const grid = page.locator('[data-result-preview-grid]')
   const media = grid.locator('[data-result-media]')
   const waitForDimensions = expected => page.waitForFunction(values => {
@@ -384,13 +406,18 @@ try {
   await batchSearch.fill('Archive record 16')
   const folder = page.locator('[data-history-group][data-has-versions]').first()
   await folder.waitFor()
-  const folderExpand = folder.locator('[data-history-expand]')
+  assert.equal(await folder.locator('[data-dsh-imagegen-history-main] svg').count(), 0, 'versioned titles have no folder icon')
+  assert.equal(await folder.locator('[data-history-expand]').count(), 0)
+  const more = folder.locator('[data-history-actions-toggle]')
+  const folderExpand = page.locator('[role="menu"] [data-history-expand]')
   const folderVersions = folder.locator('[data-iteration-versions]')
   const versionsBefore = await folderVersions.count()
+  await more.click()
   await folderExpand.click()
   await page.waitForTimeout(120)
   assert.equal(await folderVersions.count(), versionsBefore === 1 ? 0 : 1, 'folder versions collapse and expand')
   if (versionsBefore === 0) {
+    await more.click()
     await folderExpand.click()
     await page.waitForTimeout(120)
   }
@@ -415,6 +442,32 @@ try {
   assert.deepEqual(errors, [])
   await page.screenshot({ path: fileURLToPath(new URL('../.test-artifacts/history-batch-delete.png', import.meta.url)) })
   console.log('PASS history batch delete Chromium: folder expansion, multi-group selection and one-shot removal')
+
+  // Category cards enter with compositor-only motion and honor reduced motion.
+  const post = async (path, body) => (await (await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json())
+  const motionCategory = await post('/api/dsh-imagegen/history/categories', { op: 'create', name: '动效' })
+  await post('/api/dsh-imagegen/history/assign', { ids: ['text-a'], categoryId: motionCategory.category.id })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto(base)
+  const motionCaret = page.locator(`[data-history-category-caret="${motionCategory.category.id}"]`)
+  await motionCaret.click()
+  await page.waitForFunction(() => document.querySelector('[data-history-category-cards]')?.getAnimations().length > 0)
+  const motion = await page.locator('[data-history-category-cards]').evaluate(element => {
+    const animation = element.getAnimations()[0]
+    animation.pause()
+    animation.currentTime = 0
+    const first = getComputedStyle(element).opacity
+    animation.finish()
+    return { first, last: getComputedStyle(element).opacity, layout: animation.effect.getKeyframes().some(frame => 'clipPath' in frame || 'height' in frame) }
+  })
+  assert.equal(motion.first, '0', 'category cards fade in')
+  assert.equal(motion.last, '1')
+  assert.equal(motion.layout, false, 'the reveal does not animate layout properties')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.locator('[data-history-category-all]').click()
+  await motionCaret.click()
+  await page.waitForTimeout(20)
+  assert.equal(await page.locator('[data-history-category-cards]').evaluate(element => element.getAnimations().length), 0, 'reduced motion skips the reveal')
 } catch (error) {
   if (page) { mkdirSync(new URL('../.test-artifacts', import.meta.url), { recursive: true }); await page.screenshot({ path: fileURLToPath(new URL('../.test-artifacts/history-failure.png', import.meta.url)) }) }
   throw error
