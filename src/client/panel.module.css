@@ -1889,6 +1889,9 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 
 .historyTime {
   justify-self: start;
+  max-width: calc(100% - 44px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11px;
   line-height: 1.4;
