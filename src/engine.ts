@@ -8,7 +8,7 @@
  * it directly.
  */
 
-import { isChatCompletionsUrl, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
+import { isChatCompletionsUrl, isModelScopeInference, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
 import { detectImageMime } from './image-format.ts'
 import { imageDimensions } from './image-dimensions.ts'
 import { describeModel, familyIdOf, geminiImageSizeCap, isNanoBanana3, modelFamily, promptCharLimit } from './model-catalog.ts'
@@ -228,15 +228,6 @@ function isZhipuImage(model: string): boolean {
  *  messages body, `宽*高` pixel sizes, and image URLs in the reply content. */
 function isQwenImage(model: string): boolean {
   return modelFamily(model) === 'qwen'
-}
-
-/** ModelScope's OpenAI-compatible image inference API always queues tasks. */
-function isModelScopeInference(baseUrl: string): boolean {
-  try {
-    return new URL(baseUrl).hostname.toLowerCase() === 'api-inference.modelscope.cn'
-  } catch {
-    return false
-  }
 }
 
 /** Normalize ModelScope's documented service-origin URL to its OpenAI API root. */

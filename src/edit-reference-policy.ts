@@ -1,5 +1,5 @@
 import { describeModel, familyIdOf, isNanoBanana3 } from './model-catalog.ts'
-import { resolveChannelProtocol, type ChannelConfig } from './protocol.ts'
+import { isModelScopeInference, resolveChannelProtocol, type ChannelConfig } from './protocol.ts'
 
 export const EDIT_REFERENCE_LIMIT = 10
 export const EDIT_REFERENCE_MAX_BYTES = 10 * 1024 * 1024
@@ -46,11 +46,9 @@ export function upstreamEditReferenceLimit(model: string, channel: EditChannel =
   if (['grok', 'dall-e', 'cloudflare'].includes(family)) return 1
   if (!channel.apiUrlFull) {
     const url = channel.apiUrl ?? ''
-    let modelScope = false
-    try { modelScope = new URL(url).hostname.toLowerCase() === 'api-inference.modelscope.cn' } catch { /* ordinary base URL */ }
     const dashscope = channel.preset === 'aliyun-dashscope-qwen' || /^https?:\/\/dashscope(?:-intl)?\.aliyuncs\.com(?:[:/]|$)/i.test(url)
     const minimax = channel.preset === 'minimax-official' || /^https?:\/\/api\.minimax(?:\.io|i\.com)(?:[:/]|$)/i.test(url)
-    if (family === 'qwen' && !modelScope && (!model.includes('/') || dashscope)) return 1
+    if (family === 'qwen' && !isModelScopeInference(url) && (!model.includes('/') || dashscope)) return 1
     if (family === 'minimax' && (!model.includes('/') || /^minimax\//i.test(model) || minimax)) return 1
   }
   return EDIT_REFERENCE_LIMIT

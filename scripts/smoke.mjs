@@ -1202,51 +1202,59 @@ await check('B10 async two-step providers submit, poll, and flatten URL arrays',
   }
 })
 
-await check('B10b ModelScope inference submits and polls the OpenAI-compatible Qwen task', async () => {
-  const originalFetch = globalThis.fetch
-  const calls = []
-  const imageDataUrl = `data:image/png;base64,${pngBytes.toString('base64')}`
-  globalThis.fetch = async (input, init = {}) => {
-    const url = String(input)
-    const method = String(init.method ?? 'GET').toUpperCase()
-    const headers = new Headers(init.headers)
-    calls.push({ url, method, headers, body: typeof init.body === 'string' ? init.body : undefined })
-    if (method === 'POST' && url === 'https://api-inference.modelscope.cn/v1/images/generations') {
-      return new Response(JSON.stringify({ task_id: 'modelscope-task-1' }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
+for (const [site, path, model] of [
+  ['cn', '/', 'Qwen/Qwen-Image-2.1'],
+  ['ai', '/', 'qwen-image-2.1'],
+  ['ai', '/', 'MiniMax/MiniMax-H3-Image'],
+  ['ai', '/v1/', 'krea-community/Krea-2-Turbo'],
+]) {
+  const origin = `https://api-inference.modelscope.${site}`
+  await check(`B10b ModelScope ${site} submits and polls ${model}`, async () => {
+    const originalFetch = globalThis.fetch
+    const calls = []
+    const imageDataUrl = `data:image/png;base64,${pngBytes.toString('base64')}`
+    globalThis.fetch = async (input, init = {}) => {
+      const url = String(input)
+      const method = String(init.method ?? 'GET').toUpperCase()
+      const headers = new Headers(init.headers)
+      calls.push({ url, method, headers, body: typeof init.body === 'string' ? init.body : undefined })
+      if (method === 'POST' && url === `${origin}/v1/images/generations`) {
+        return new Response(JSON.stringify({ task_id: 'modelscope-task-1' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      if (method === 'GET' && url === `${origin}/v1/tasks/modelscope-task-1`) {
+        return new Response(JSON.stringify({ task_status: 'SUCCEED', output_images: [imageDataUrl] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      throw new Error(`Unexpected ModelScope request: ${method} ${url}`)
     }
-    if (method === 'GET' && url === 'https://api-inference.modelscope.cn/v1/tasks/modelscope-task-1') {
-      return new Response(JSON.stringify({ task_status: 'SUCCEED', output_images: [imageDataUrl] }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      })
+    try {
+      const result = await host.generateImage(
+        { apiUrl: origin + path, apiKey: 'modelscope-key' },
+        { mode: 'text', model: 'qwen-image-2.1', upstream: model, prompt: 'a calm lake', size: '1:1', quality: 'auto', n: 1, detail: '' },
+      )
+      assert.equal(calls.length, 2, 'submission is followed by one successful task poll')
+      assert.equal(calls[0].url, `${origin}/v1/images/generations`)
+      assert.equal(calls[0].headers.get('x-modelscope-async-mode'), 'true')
+      assert.equal(calls[0].headers.get('authorization'), 'Bearer modelscope-key')
+      const submitted = JSON.parse(calls[0].body)
+      assert.equal(submitted.model, model)
+      assert.equal(submitted.prompt, 'a calm lake')
+      assert.equal(calls[1].url, `${origin}/v1/tasks/modelscope-task-1`)
+      assert.equal(calls[1].headers.get('x-modelscope-task-type'), 'image_generation')
+      assert.equal(calls[1].headers.get('authorization'), 'Bearer modelscope-key')
+      assert.equal(result.images.length, 1)
+      assert.equal(result.images[0].b64, pngBytes.toString('base64'))
+      assert.equal(result.images[0].mime, 'image/png')
+    } finally {
+      globalThis.fetch = originalFetch
     }
-    throw new Error(`Unexpected ModelScope request: ${method} ${url}`)
-  }
-  try {
-    const result = await host.generateImage(
-      { apiUrl: 'https://api-inference.modelscope.cn/', apiKey: 'modelscope-key' },
-      { mode: 'text', model: 'qwen-image-2.1', upstream: 'Qwen/Qwen-Image-2.1', prompt: 'a calm lake', size: '1:1', quality: 'auto', n: 1, detail: '' },
-    )
-    assert.equal(calls.length, 2, 'submission is followed by one successful task poll')
-    assert.equal(calls[0].url, 'https://api-inference.modelscope.cn/v1/images/generations')
-    assert.equal(calls[0].headers.get('x-modelscope-async-mode'), 'true')
-    assert.equal(calls[0].headers.get('authorization'), 'Bearer modelscope-key')
-    const submitted = JSON.parse(calls[0].body)
-    assert.equal(submitted.model, 'Qwen/Qwen-Image-2.1')
-    assert.equal(submitted.prompt, 'a calm lake')
-    assert.equal(calls[1].url, 'https://api-inference.modelscope.cn/v1/tasks/modelscope-task-1')
-    assert.equal(calls[1].headers.get('x-modelscope-task-type'), 'image_generation')
-    assert.equal(calls[1].headers.get('authorization'), 'Bearer modelscope-key')
-    assert.equal(result.images.length, 1)
-    assert.equal(result.images[0].b64, pngBytes.toString('base64'))
-    assert.equal(result.images[0].mime, 'image/png')
-  } finally {
-    globalThis.fetch = originalFetch
-  }
-})
+  })
+}
 
 await check('B11 async provider failures surface the remote error', async () => {
   const asyncProvider = createServer(async (req, res) => {

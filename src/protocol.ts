@@ -8,7 +8,7 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '1.27.1'
+export const PLUGIN_VERSION = '1.27.2'
 
 /** Same-origin route family, with profile-controlled host-authenticated remote access. */
 export const SETTINGS_API = {
@@ -67,6 +67,16 @@ export function isGeminiGenerateContentUrl(value: string): boolean {
 /** Whether a stored value is one of the accepted protocol preferences. */
 export function isChannelProtocolPreference(value: unknown): value is ChannelProtocolPreference {
   return value === 'auto' || value === 'images' || value === 'chat-completions' || value === 'gemini'
+}
+
+/** Both ModelScope inference sites use the same asynchronous Images API. */
+export function isModelScopeInference(baseUrl: string): boolean {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase()
+    return host === 'api-inference.modelscope.cn' || host === 'api-inference.modelscope.ai'
+  } catch {
+    return false
+  }
 }
 
 /** Resolve a channel preference without changing legacy behavior by default. */
