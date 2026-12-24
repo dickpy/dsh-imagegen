@@ -13,7 +13,9 @@ import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, MAX_EDIT_REFERENC
 import { randomUUID } from 'node:crypto'
 import { pickImageMetadata } from './image-metadata.ts'
 import path from 'node:path'
-import { HISTORY_CATEGORY_MAX_DEPTH, type GenerateMode, type HistoryCategory, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
+import { HISTORY_API, HISTORY_CATEGORY_MAX_DEPTH, type GenerateMode, type HistoryCategory, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
+import { sanitizeRefName } from './ref-name.ts'
+import { clearThumbnails, readThumbnail, removeThumbnail, thumbnailFileOf, writeThumbnail } from './image-thumbnails.ts'
 import { notifyImageSaved } from './storage-sync.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 
@@ -115,13 +117,32 @@ function safeId(id: string): string {
   return /^[a-zA-Z0-9]/.test(cleaned) ? cleaned : `entry${cleaned}`
 }
 
+/** Parsed index memo: list/pagination requests reuse the same rows while the
+ *  file is unchanged instead of re-reading and re-parsing the whole index. */
+const indexMemo = new Map<string, { signature: string; entries: StoredEntry[] }>()
+
+async function indexSignature(file: string): Promise<string> {
+  try {
+    const stat = await fs.stat(file)
+    return `${stat.size}:${stat.mtimeMs}`
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'missing'
+    throw error
+  }
+}
+
 /** Treat only a missing index as empty. A failed read must never replace it. */
 async function readIndex(root: string): Promise<StoredEntry[]> {
+  const index = path.join(root, 'index.json')
+  const signature = await indexSignature(index)
+  if (signature === 'missing') { indexMemo.delete(root); return [] }
+  const memo = indexMemo.get(root)
+  if (memo !== undefined && memo.signature === signature) return memo.entries
   let raw: string
   try {
-    raw = await fs.readFile(path.join(root, 'index.json'), 'utf8')
+    raw = await fs.readFile(index, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') { indexMemo.delete(root); return [] }
     throw error
   }
   const invalidIndex = 'History index is invalid (index.json). Existing history was preserved.'
@@ -129,6 +150,7 @@ async function readIndex(root: string): Promise<StoredEntry[]> {
   try { parsed = JSON.parse(raw) } catch (error) { throw new Error(invalidIndex, { cause: error }) }
   const entries = (parsed as Partial<IndexFile> | null)?.entries
   if (!Array.isArray(entries) || !entries.every(isStoredEntry)) throw new Error(invalidIndex)
+  indexMemo.set(root, { signature, entries })
   return entries
 }
 
@@ -145,6 +167,7 @@ async function writeIndex(root: string, entries: StoredEntry[]): Promise<void> {
     await fs.rm(tmp, { force: true }).catch(() => {})
     throw error
   }
+  indexMemo.delete(root)
 }
 
 /** Treat only a missing categories file as empty; never replace a failed read. */
@@ -249,11 +272,13 @@ async function removeEntryFiles(root: string, entry: StoredEntry): Promise<void>
   }
   for (const image of entry.images) {
     if (path.basename(image.file) === image.file) await fs.rm(path.join(imagesDir(root), image.file), { force: true }).catch(() => {})
+    await removeThumbnail(root, image.file)
   }
 }
 
 /** Project a stored entry onto the wire shape (image URLs). */
 function toWire(entry: StoredEntry): HistoryEntry {
+  const refName = sanitizeRefName(entry.refName)
   return {
     id: entry.id,
     createdAt: entry.createdAt,
@@ -265,18 +290,22 @@ function toWire(entry: StoredEntry): HistoryEntry {
     quality: entry.quality,
     detail: entry.detail,
     n: entry.n,
-    images: entry.images.map(image => ({
-      url: `/api/dsh-imagegen/history/image/${image.file}`,
-      mime: image.mime,
-      ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
-      ...image.durationMs === undefined ? {} : { durationMs: image.durationMs },
-      ...pickImageMetadata(image),
-    })),
+    images: entry.images.map(image => {
+      const thumb = thumbnailFileOf(image.file)
+      return {
+        url: `/api/dsh-imagegen/history/image/${image.file}`,
+        mime: image.mime,
+        ...thumb === undefined ? {} : { thumbUrl: `${HISTORY_API.thumbnail}/${thumb}` },
+        ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
+        ...image.durationMs === undefined ? {} : { durationMs: image.durationMs },
+        ...pickImageMetadata(image),
+      }
+    }),
     refs: (entry.refs ?? []).map(ref => ({ url: `/api/dsh-imagegen/history/image/refs/${ref.file}`, mime: ref.mime })),
     parentId: entry.parentId,
     parentImageIndex: entry.parentImageIndex,
     threadId: entry.threadId,
-    ...entry.refName === undefined ? {} : { refName: entry.refName },
+    ...refName === undefined ? {} : { refName },
     ...entry.channel === undefined ? {} : { channel: entry.channel },
     ...entry.channelId === undefined ? {} : { channelId: entry.channelId },
     ...entry.comparisonId === undefined ? {} : { comparisonId: entry.comparisonId },
@@ -292,10 +321,35 @@ function toWire(entry: StoredEntry): HistoryEntry {
   }
 }
 
-/** List the persisted history, newest first, as wire entries. */
+/**
+ * List the persisted history, newest first, as wire entries. Legacy indexes
+ * with exponentially grown refName fields are compacted in place on the first
+ * read so every later list/pagination call reads a small file.
+ */
 export async function listHistory(): Promise<HistoryEntry[]> {
-  const entries = await readIndex(imageDataRoot())
-  return entries.map(toWire)
+  const root = imageDataRoot()
+  return mutateHistory(async () => {
+    const entries = await readIndex(root)
+    let dirty = false
+    const compacted = entries.map(entry => {
+      const clean = sanitizeRefName(entry.refName)
+      if (clean === entry.refName) return entry
+      dirty = true
+      return clean === undefined ? (({ refName: _removed, ...rest }) => rest)(entry) : { ...entry, refName: clean }
+    })
+    if (dirty) await writeIndex(root, compacted)
+    return compacted.map(toWire)
+  })
+}
+
+/** Save one browser-generated JPEG thumbnail for a stored history image. */
+export async function saveHistoryThumb(file: string, dataUrl: string): Promise<string | undefined> {
+  return writeThumbnail(imageDataRoot(), file, dataUrl)
+}
+
+/** Read a cached history thumbnail; undefined on a cold cache. */
+export async function readHistoryThumb(file: string): Promise<Buffer | undefined> {
+  return readThumbnail(imageDataRoot(), file)
 }
 
 /** List the user-created history categories. */
@@ -453,6 +507,7 @@ export async function appendHistory(input: HistoryEntryInput): Promise<HistoryEn
     const lineage = parent?.images[parentIndex] === undefined ? {} : {
       parentId: parent.id, parentImageIndex: parentIndex, threadId: parent.threadId ?? parent.id,
     }
+    const refName = sanitizeRefName(input.refName)
     const entry: StoredEntry = {
       id: input.id,
       createdAt: input.createdAt,
@@ -467,7 +522,7 @@ export async function appendHistory(input: HistoryEntryInput): Promise<HistoryEn
       refs: storedRefs,
       ...lineage,
       ...input.categoryId === undefined ? {} : { categoryId: input.categoryId },
-      ...input.refName === undefined ? {} : { refName: input.refName },
+      ...refName === undefined ? {} : { refName },
       ...input.channelId === undefined ? {} : { channelId: input.channelId },
       ...input.channel === undefined ? {} : { channel: input.channel },
       ...input.comparisonId === undefined ? {} : { comparisonId: input.comparisonId },
@@ -549,6 +604,7 @@ export async function clearHistory(): Promise<HistoryEntry[]> {
     const previous = await readIndex(root)
     await writeIndex(root, [])
     for (const entry of previous) await removeEntryFiles(root, entry)
+    await clearThumbnails(root)
     return []
   })
 }

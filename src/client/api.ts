@@ -287,6 +287,18 @@ export class ImageGenApi {
     return body.entries
   }
 
+  /** Upload one browser-generated small JPEG thumbnail to the host cache. */
+  async saveThumbnail(kind: 'history' | 'gallery', file: string, dataUrl: string): Promise<string | undefined> {
+    const base = kind === 'history' ? HISTORY_API.thumbnail : GALLERY_API.thumbnail
+    const response = await fetch(base, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ file, dataUrl }),
+    })
+    const body = await readEnvelope<{ ok: true; url: string }>(response)
+    return body.url
+  }
+
   /** List the host-persisted gallery (newest first). */
   async galleryList(): Promise<HistoryEntry[]> {
     return (await this.galleryContents()).entries

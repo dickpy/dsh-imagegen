@@ -25,10 +25,11 @@ import { PromptConfigError, enhancePrompt, listImageModels, listPromptModels, po
 import { analyzeLayers, MAX_LAYER_IMAGE_BYTES } from './layer-analyzer.ts'
 import { normalizeImageModels } from './image-models.ts'
 import { ImageGenerationRuntime, type ChannelsView } from './generation-runtime.ts'
-import { appendHistory, assignHistoryCategory, clearHistory, createHistoryCategory, deleteHistoryCategory, listHistory, listHistoryCategories, readHistoryImage, removeHistory, removeHistoryMany, renameHistoryCategory, renameHistoryTitle } from './history-store.ts'
+import { appendHistory, assignHistoryCategory, clearHistory, createHistoryCategory, deleteHistoryCategory, listHistory, listHistoryCategories, readHistoryImage, readHistoryThumb, removeHistory, removeHistoryMany, renameHistoryCategory, renameHistoryTitle, saveHistoryThumb } from './history-store.ts'
+import { sanitizeRefName } from './ref-name.ts'
 import type { CanvasPresence } from './canvas-presence.ts'
 import { imageDataRoot } from './image-storage-path.ts'
-import { appendGallery, clearGallery, GalleryFolderError, listGallery, listGalleryContents, readGalleryImage, removeGallery, updateGalleryFolders, updateGalleryTags } from './gallery-store.ts'
+import { appendGallery, clearGallery, GalleryFolderError, listGallery, listGalleryContents, readGalleryImage, readGalleryThumb, removeGallery, saveGalleryThumb, updateGalleryFolders, updateGalleryTags } from './gallery-store.ts'
 import type { GalleryContents, GalleryFolderAction, GalleryPlacement } from './protocol.ts'
 import { baseMime, canvasStore, CanvasConflictError, MAX_CANVAS_FILE_BYTES, mimeFromFileName, safeFileName, type CanvasFileInput, type CanvasImageInput, type CanvasStore } from './canvas-store.ts'
 import { buildFilePreview } from './file-preview.ts'
@@ -147,6 +148,8 @@ export interface ImageGenRoutesDeps {
     assignCategory?: (ids: string[], categoryId: string | null) => Promise<HistoryEntry[]>
     renameTitle?: (ids: string[], title: string) => Promise<HistoryEntry[]>
     readImage: (file: string) => Promise<{ data: Buffer; mime: string } | undefined>
+    readThumb?: (file: string) => Promise<Buffer | undefined>
+    saveThumb?: (file: string, dataUrl: string) => Promise<string | undefined>
   }
   /** Overrideable gallery backend, primarily for host integration tests. */
   gallery?: {
@@ -158,6 +161,8 @@ export interface ImageGenRoutesDeps {
     updateTags?: (id: string, tags: string[]) => Promise<HistoryEntry[]>
     updateFolders?: (request: GalleryFolderAction) => Promise<GalleryContents>
     readImage: (file: string) => Promise<{ data: Buffer; mime: string } | undefined>
+    readThumb?: (file: string) => Promise<Buffer | undefined>
+    saveThumb?: (file: string, dataUrl: string) => Promise<string | undefined>
   }
   /** Overrideable canvas backend, primarily for host integration tests. */
   canvas?: CanvasBackend
@@ -378,6 +383,7 @@ function parseGenerateRequest(body: Record<string, unknown>): GenerateRequest | 
     ? [...new Set(body.comparisonModels.filter((model): model is string => typeof model === 'string').map(model => model.trim()).filter(Boolean))]
     : []
   const canvas = parseCanvasMeta(body.canvas)
+  const refName = sanitizeRefName(body.refName)
   return {
     mode: body.mode === 'edit' ? 'edit' : 'text',
     model: typeof body.model === 'string' ? body.model : '',
@@ -394,7 +400,7 @@ function parseGenerateRequest(body: Record<string, unknown>): GenerateRequest | 
     ...typeof body.categoryId === 'string' && body.categoryId.trim() !== '' && body.categoryId.length <= 200 ? { categoryId: body.categoryId.trim() } : {},
     ...typeof body.parentId === 'string' && body.parentId.length <= 200 ? { parentId: body.parentId } : {},
     ...Number.isInteger(body.parentImageIndex) && Number(body.parentImageIndex) >= 0 ? { parentImageIndex: Number(body.parentImageIndex) } : {},
-    ...typeof body.refName === 'string' && body.refName !== '' ? { refName: body.refName } : {},
+    ...refName === undefined ? {} : { refName },
     ...typeof body.channelId === 'string' && body.channelId !== '' ? { channelId: body.channelId } : {},
     ...typeof body.comparisonId === 'string' && body.comparisonId !== '' ? { comparisonId: body.comparisonId } : {},
     ...comparisonModels.length > 1 ? { comparisonModels } : {},
@@ -616,6 +622,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
     assignCategory: assignHistoryCategory,
     renameTitle: renameHistoryTitle,
     readImage: readHistoryImage,
+    readThumb: readHistoryThumb,
+    saveThumb: saveHistoryThumb,
   }
   const listCategories = history.categories ?? listHistoryCategories
   const createCategory = history.createCategory ?? createHistoryCategory
@@ -632,6 +640,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
     updateTags: updateGalleryTags,
     updateFolders: updateGalleryFolders,
     readImage: readGalleryImage,
+    readThumb: readGalleryThumb,
+    saveThumb: saveGalleryThumb,
   }
   const canvas = deps.canvas ?? canvasStore
   const templates = deps.templates ?? {
@@ -717,6 +727,52 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
     }
     return true
   }
+  /** Upload and serve small cached JPEG thumbnails for one image store. */
+  const thumbnailRoutes = (
+    base: string,
+    readThumb: ((file: string) => Promise<Buffer | undefined>) | undefined,
+    saveThumb: ((file: string, dataUrl: string) => Promise<string | undefined>) | undefined,
+  ): WebRoute[] => [
+    {
+      kind: 'exact',
+      path: base,
+      handler: async (req, res) => {
+        if (!guard(req, res, 'POST')) return
+        const body = await readJsonBody(req)
+        const file = typeof body?.file === 'string' ? body.file : ''
+        const dataUrl = typeof body?.dataUrl === 'string' ? body.dataUrl : ''
+        const saved = saveThumb === undefined ? undefined : await saveThumb(file, dataUrl).catch(() => undefined)
+        if (saved === undefined) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: 'invalid thumbnail' })
+          return
+        }
+        writeJson(res, 200, { ok: true, url: `${base}/${saved}` })
+      },
+    },
+    {
+      kind: 'prefix',
+      path: base,
+      handler: async (req, res) => {
+        if (!authorize(req, res)) return
+        if (req.method !== 'GET') {
+          writeJson(res, 405, { error: `method not allowed: ${req.method}` })
+          return
+        }
+        const file = imageFileFrom(req.url, base)
+        const data = file === undefined || readThumb === undefined ? undefined : await readThumb(file).catch(() => undefined)
+        if (data === undefined) {
+          writeJson(res, 404, { error: 'not found' })
+          return
+        }
+        res.writeHead(200, {
+          'content-type': 'image/jpeg',
+          'content-length': data.length,
+          'cache-control': 'private, max-age=86400',
+        })
+        res.end(data)
+      },
+    },
+  ]
 
   return [
     // ---------------------------- composer image for /edit_image (exact)
@@ -1410,6 +1466,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
         res.end(found.data)
       },
     },
+    // -------------------------------------------- history thumbnail cache
+    ...thumbnailRoutes(HISTORY_API.thumbnail, history.readThumb, history.saveThumb),
     // ----------------------------------------------------- gallery list
     {
       kind: 'exact',
@@ -1551,6 +1609,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
         res.end(found.data)
       },
     },
+    // -------------------------------------------- gallery thumbnail cache
+    ...thumbnailRoutes(GALLERY_API.thumbnail, gallery.readThumb, gallery.saveThumb),
     // -------------------------------------------------- canvas presence
     {
       kind: 'exact',

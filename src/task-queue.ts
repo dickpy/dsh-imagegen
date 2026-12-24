@@ -11,6 +11,17 @@ export type GenerationTaskListener = (task: GenerationTask) => void
  *  and an unbounded array kept every base64 result resident until restart. */
 export const RETAINED_TERMINAL_TASKS = 50
 
+/** Cap on the decoded image bytes held by terminal task results. High-res 8K
+ *  batches can exceed a hundred MiB each, so count-based retention alone does
+ *  not bound host memory; older terminal results are evicted once the live
+ *  set crosses this budget (finished images stay available in history). */
+export const MAX_TERMINAL_RESULT_BYTES = 64 * 1024 * 1024
+
+function resultBytes(task: GenerationTask): number {
+  if (task.result === undefined) return 0
+  return task.result.images.reduce((total, image) => total + Buffer.byteLength(image.b64, 'base64'), 0)
+}
+
 /** Read the live status at call time: cancel() mutates the task object after
  *  runTask started, which TypeScript's local narrowing cannot see. */
 function isCancelled(task: GenerationTask): boolean {
@@ -26,13 +37,16 @@ export class GenerationTaskQueue {
   // not expressible under Node's strip-only TS mode, which the unit tests use.
   private readonly run: (request: GenerateRequest, signal: AbortSignal) => Promise<GenerateResult>
   private readonly concurrency: number
+  private readonly maxTerminalResultBytes: number
 
   constructor(
     run: (request: GenerateRequest, signal: AbortSignal) => Promise<GenerateResult>,
     concurrency = 1,
+    maxTerminalResultBytes = MAX_TERMINAL_RESULT_BYTES,
   ) {
     this.run = run
     this.concurrency = concurrency
+    this.maxTerminalResultBytes = Math.max(0, maxTerminalResultBytes)
   }
 
   list(): GenerationTask[] {
@@ -143,7 +157,7 @@ export class GenerationTaskQueue {
       const task = this.tasks[index]!
       if (task.status !== 'queued' && task.status !== 'running') terminal.push(index)
     }
-    if (terminal.length <= RETAINED_TERMINAL_TASKS) return
+    if (terminal.length === 0) return
     // Oldest finished first. The tasks array is newest-submission-first, so
     // the reversed index run breaks full timestamp ties toward dropping the
     // oldest submissions (never the task that just finished on screen).
@@ -153,7 +167,16 @@ export class GenerationTaskQueue {
     }
     const ordered = terminal.reverse().sort((a, b) =>
       (finishedAtOf(a) - finishedAtOf(b)) || (this.tasks[a]!.createdAt - this.tasks[b]!.createdAt))
-    const drop = new Set(ordered.slice(0, ordered.length - RETAINED_TERMINAL_TASKS))
+    const drop = new Set(ordered.length > RETAINED_TERMINAL_TASKS
+      ? ordered.slice(0, ordered.length - RETAINED_TERMINAL_TASKS)
+      : [])
+    let bytes = ordered.reduce((total, index) => total + resultBytes(this.tasks[index]!), 0)
+    for (const index of ordered) {
+      if (bytes <= this.maxTerminalResultBytes) break
+      if (drop.has(index)) continue
+      bytes -= resultBytes(this.tasks[index]!)
+      drop.add(index)
+    }
     for (let index = this.tasks.length - 1; index >= 0; index--) {
       if (drop.has(index)) this.tasks.splice(index, 1)
     }
@@ -175,6 +198,9 @@ export class GenerationTaskQueue {
     delete request.image
     delete request.images
     delete request.mask
+    // Reference names grow exponentially on legacy entries; the poll feed is
+    // a status channel, not a display-name channel.
+    delete request.refName
     return {
       id: task.id,
       request,

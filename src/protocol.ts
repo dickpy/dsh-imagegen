@@ -205,6 +205,8 @@ export const HISTORY_API = {
   assign: '/api/dsh-imagegen/history/assign',
   title: '/api/dsh-imagegen/history/title',
   image: '/api/dsh-imagegen/history/image',
+  /** Small JPEG cache for list thumbnails (GET <url>/<file>, POST upload). */
+  thumbnail: '/api/dsh-imagegen/history/thumb',
 } as const
 
 /**
@@ -220,6 +222,8 @@ export const GALLERY_API = {
   tags: '/api/dsh-imagegen/gallery/tags',
   folders: '/api/dsh-imagegen/gallery/folders',
   image: '/api/dsh-imagegen/gallery/image',
+  /** Small JPEG cache for gallery card thumbnails. */
+  thumbnail: '/api/dsh-imagegen/gallery/thumb',
 } as const
 
 export const GALLERY_FOLDER_NAME_LIMIT = 80
@@ -1348,6 +1352,8 @@ export interface HistoryImageRef {
   upstream?: string
   /** Same-origin URL: `${HISTORY_API.image}/<file>`. */
   url: string
+  /** Cached small JPEG thumbnail: `${HISTORY_API.thumbnail}/<file>.jpg`. */
+  thumbUrl?: string
   /** MIME type, e.g. image/png. */
   mime: string
   /** Upstream revised prompt, when provided. */

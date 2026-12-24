@@ -3,7 +3,8 @@ import test from 'node:test'
 import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { appendHistory, listHistory, readHistoryImage, removeHistory, removeHistoryMany, clearHistory } from '../src/history-store.ts'
+import { appendHistory, listHistory, readHistoryImage, readHistoryThumb, saveHistoryThumb, removeHistory, removeHistoryMany, clearHistory } from '../src/history-store.ts'
+import { refNameForIndex, sanitizeRefName, splitRefNames, REF_NAME_MAX_CHARS } from '../src/ref-name.ts'
 import { setImageDataRoot } from '../src/image-storage-path.ts'
 import { registerEditImageCommand, latestSessionImage } from '../src/edit-image-command.ts'
 import { submitAgentImageEdit } from '../src/agent-image-tools.ts'
@@ -158,4 +159,54 @@ test('two consecutive edit commands use the newly committed result, and explicit
   assert.deepEqual(sources, ['original', 'result-1'])
   await handler({ ...invocation, attachments: [{ type: 'image', attachment: ref('explicit') }] })
   assert.equal(sources.at(-1), 'explicit')
+})
+
+test('refName growth is bounded, de-duplicated and repaired in legacy history indexes', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'dsh-refname-'))
+  setImageDataRoot(root)
+  try {
+    // Reproduce the exponential growth from repeatedly restoring N references.
+    let grown = ['one.png', 'two.png', 'three.png', 'four.png', 'five.png'].join('、')
+    for (let round = 0; round < 5; round++) {
+      grown = [0, 1, 2, 3, 4].map(index => `${grown}-${index + 1}`).join('、')
+    }
+    assert.ok(grown.length > 20_000, 'legacy payload actually bloated')
+    assert.equal(sanitizeRefName(grown).length <= REF_NAME_MAX_CHARS, true)
+    assert.equal(refNameForIndex(grown, 0).length <= 120, true)
+    assert.equal(refNameForIndex(undefined, 3), 'reference-4')
+
+    await appendHistory({ ...entry, id: 'legacy', mode: 'edit' })
+    const index = path.join(root, 'index.json')
+    const stored = JSON.parse(await readFile(index, 'utf8'))
+    stored.entries[0].refName = grown
+    await writeFile(index, JSON.stringify(stored))
+    assert.ok((await readFile(index, 'utf8')).length > 20_000, 'legacy index holds the raw bloated value')
+    const listed = await listHistory()
+    assert.ok(listed[0].refName.length <= REF_NAME_MAX_CHARS, 'wire response is bounded')
+    assert.ok((await readFile(index, 'utf8')).length < 2048, 'the first list compacts the on-disk index')
+    assert.equal((await listHistory())[0].refName, listed[0].refName)
+  } finally { setImageDataRoot(undefined); await rm(root, { recursive: true, force: true }) }
+})
+
+test('history thumbnails cache small JPEGs and are cleaned up with their entries', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'dsh-thumbs-'))
+  setImageDataRoot(root)
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xd9])
+  const dataUrl = `data:image/jpeg;base64,${jpeg.toString('base64')}`
+  try {
+    assert.equal(await readHistoryThumb('root-0.jpg'), undefined, 'cold cache returns no thumbnail')
+    assert.equal(await saveHistoryThumb('../index.json', dataUrl), undefined)
+    assert.equal(await saveHistoryThumb('root-0.png', 'data:image/png;base64,AAAA'), undefined)
+    assert.equal(await saveHistoryThumb('root-0.png', dataUrl), 'root-0.jpg')
+    assert.deepEqual(await readHistoryThumb('root-0.jpg'), jpeg)
+    // Original bytes stay untouched by the thumbnail cache.
+    await appendHistory(entry)
+    assert.equal((await readHistoryImage('root-0.png')).data.toString('base64'), png)
+    assert.equal((await listHistory())[0].images[0].thumbUrl, '/api/dsh-imagegen/history/thumb/root-0.jpg')
+    await removeHistory('root')
+    assert.equal(await readHistoryThumb('root-0.jpg'), undefined)
+    await saveHistoryThumb('root-0.png', dataUrl)
+    await clearHistory()
+    assert.equal(await readHistoryThumb('root-0.jpg'), undefined)
+  } finally { setImageDataRoot(undefined); await rm(root, { recursive: true, force: true }) }
 })
