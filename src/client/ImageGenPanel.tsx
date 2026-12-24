@@ -28,7 +28,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionSelection } from './session-selection.ts'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ImageGenApi } from './api.ts'
-import { ImageGenApiError } from './api.ts'
+import { ImageGenApiError, TASK_ACTIVITY_EVENT } from './api.ts'
 import { errorMessage, tt } from './helpers.ts'
 import { sidebarModeOf } from './sidebar-mode.ts'
 import { renderMarkdown } from './markdown.tsx'
@@ -1782,12 +1782,19 @@ export function ImageGenPanel(props: {
       window.clearTimeout(timer)
       if (document.visibilityState === 'visible') refresh()
     }
+    const onTaskActivity = (): void => {
+      // A submit/retry/cancel from this client must not wait for the idle backoff.
+      window.clearTimeout(timer)
+      refresh()
+    }
     document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener(TASK_ACTIVITY_EVENT, onTaskActivity)
     refresh()
     return () => {
       disposed = true
       window.clearTimeout(timer)
       document.removeEventListener('visibilitychange', onVisibility)
+      document.removeEventListener(TASK_ACTIVITY_EVENT, onTaskActivity)
     }
   }, [api, comparison, active])
 
