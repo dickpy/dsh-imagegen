@@ -155,6 +155,34 @@ try {
   console.log('PASS history DOM E2E: exact record pixels, independent mode selection, async races, fresh-document recovery, failures, reset, timestamps and native sidebar wrapper repair')
   page.dom.window.close()
 
+  // A filtered, unfiled iteration still owns its hidden parent. Both actions
+  // must disclose exactly the same scope before sending a removal request.
+  const parent = entries[0]
+  entries.unshift({ ...parent, id: 'crop', size: '1:1', parentId: parent.id, threadId: parent.id })
+  page = await openPage()
+  const thread = () => page.document.querySelector(`[data-history-group="thread:${parent.id}"]`)
+  await page.waitFor(thread, 'unfiled iteration grouped with parent')
+  page.click(page.document.querySelector('button[data-dsh-select][aria-label="比例筛选"]'))
+  const square = () => page.document.querySelector('[data-dsh-select-menu] [role="option"][title="1:1"]')
+  await page.waitFor(square, 'square filter is available')
+  page.click(square())
+  await page.waitFor(() => thread()?.dataset.historyEntryIds === 'crop', 'only the edited version is visible')
+  const prompts = []
+  page.window.confirm = text => { prompts.push(text); return false }
+  page.click(thread().querySelector('[data-history-delete]'))
+  page.click(page.document.querySelector('[aria-label="批量选择"]'))
+  await page.waitFor(() => thread().querySelector('[data-history-group-select]'), 'selection enabled')
+  page.click(thread().querySelector('[data-history-group-select]'))
+  const deleteSelected = () => page.document.querySelector('[data-history-bulk-bar] button[data-danger]')
+  await page.waitFor(() => !deleteSelected().disabled, 'filtered group selected')
+  page.click(deleteSelected())
+  assert.equal(prompts.length, 2)
+  for (const text of prompts) assert.match(text, /2 条记录（含列表外 1 条）、2 张结果图/)
+  assert.deepEqual(page.errors, [])
+  page.dom.window.close()
+  entries.shift()
+  console.log('PASS filtered history DOM E2E: single and bulk deletion disclose hidden versions')
+
   addPaginatedHistory(entries)
   page = await openPage()
   const pagination = () => page.document.querySelector('nav[aria-label="历史记录分页"]')

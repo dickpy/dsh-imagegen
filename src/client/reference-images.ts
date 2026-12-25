@@ -124,10 +124,14 @@ export function useEditReferences(onError: (message: string | null) => void, max
     add(files)
     return 'added'
   }
-  const replace = (image: Omit<EditReference, 'id'>): void => {
-    if (image.bytes > EDIT_REFERENCE_MAX_BYTES) { report.current(tt('edit.invalidFiles')); return }
+  const replace = (image: Omit<EditReference, 'id'>): boolean => {
+    if (image.bytes <= 0 || image.bytes > EDIT_REFERENCE_MAX_BYTES) {
+      report.current(tt('edit.invalidFiles'))
+      return false
+    }
     clear()
     commit([{ ...image, id: `edit-ref-${++nextId.current}` }])
+    return true
   }
   const restore = (references: Omit<EditReference, 'id'>[]): void => {
     clear()
