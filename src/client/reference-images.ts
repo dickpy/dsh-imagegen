@@ -57,6 +57,9 @@ export function useEditReferences(onError: (message: string | null) => void, max
   const epoch = useRef(0)
   const pending = useRef(0)
   const nextId = useRef(0)
+  // An unsuccessful replacement must not turn the next Generate click into
+  // implicit consent to send a previous draft. Track IDs, not image bytes.
+  const unconfirmed = useRef(new Set<string>())
   const report = useRef(onError)
   report.current = onError
   useEffect(() => () => { epoch.current += 1 }, [])
@@ -64,6 +67,7 @@ export function useEditReferences(onError: (message: string | null) => void, max
   const commit = (next: EditReference[]): void => { current.current = next; setImages(next) }
   const clear = (): void => {
     epoch.current += 1
+    unconfirmed.current.clear()
     pending.current = 0
     queue.current = Promise.resolve()
     commit([])
@@ -126,7 +130,8 @@ export function useEditReferences(onError: (message: string | null) => void, max
   }
   const replace = (image: Omit<EditReference, 'id'>): boolean => {
     if (image.bytes <= 0 || image.bytes > EDIT_REFERENCE_MAX_BYTES) {
-      report.current(tt('edit.invalidFiles'))
+      unconfirmed.current = new Set(current.current.map(ref => ref.id))
+      report.current(tt('edit.replaceFailed'))
       return false
     }
     clear()
@@ -137,5 +142,11 @@ export function useEditReferences(onError: (message: string | null) => void, max
     clear()
     commit(references.map(image => ({ ...image, id: `edit-ref-${++nextId.current}` })))
   }
-  return { images, reading, add, paste, remove, clear, replace, restore }
+  const confirmSubmission = (): boolean => {
+    if (!images.some(image => unconfirmed.current.has(image.id))) return true
+    if (!window.confirm(tt('edit.confirmPrevious'))) return false
+    unconfirmed.current.clear()
+    return true
+  }
+  return { images, reading, add, paste, remove, clear, replace, restore, confirmSubmission }
 }

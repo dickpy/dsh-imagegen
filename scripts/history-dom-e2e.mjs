@@ -6,12 +6,14 @@ const { server, base, assets, entries, delays, settingsMutations } = await start
 let page
 async function openPage(savedSelection, seedLive = false, settings = false) {
   const errors = [], console = new VirtualConsole()
+  const removals = []
   console.on('jsdomError', error => errors.push(error.message))
   const dom = await JSDOM.fromURL(settings ? `${base}/?settings` : base, {
     resources: 'usable', runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: console,
     beforeParse(window) {
       window.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} }
       window.fetch = async (url, init) => {
+        if (new URL(url, base).pathname.endsWith('/history/remove')) removals.push(JSON.parse(init.body).ids)
         const response = await fetch(new URL(url, base), init)
         response.blob = async () => new window.Blob([await response.arrayBuffer()], { type: response.headers.get('content-type') ?? '' })
         return response
@@ -36,7 +38,7 @@ async function openPage(savedSelection, seedLive = false, settings = false) {
     await waitFor(() => images().some(image => image.src.endsWith(assets[id].toString('base64'))), `selected ${id} pixels are shown`)
     assert.equal(images().length, 1)
   }
-  return { dom, window, document, waitFor, click, button, history, images, expectImage, errors }
+  return { dom, window, document, waitFor, click, button, history, images, expectImage, errors, removals }
 }
 
 try {
@@ -155,8 +157,8 @@ try {
   console.log('PASS history DOM E2E: exact record pixels, independent mode selection, async races, fresh-document recovery, failures, reset, timestamps and native sidebar wrapper repair')
   page.dom.window.close()
 
-  // A filtered, unfiled iteration still owns its hidden parent. Both actions
-  // must disclose exactly the same scope before sending a removal request.
+  // A filtered, unfiled iteration still owns its hidden parent. Even accepting
+  // every confirmation must not delete an invisible version through either action.
   const parent = entries[0]
   entries.unshift({ ...parent, id: 'crop', size: '1:1', parentId: parent.id, threadId: parent.id })
   page = await openPage()
@@ -167,21 +169,24 @@ try {
   await page.waitFor(square, 'square filter is available')
   page.click(square())
   await page.waitFor(() => thread()?.dataset.historyEntryIds === 'crop', 'only the edited version is visible')
-  const prompts = []
-  page.window.confirm = text => { prompts.push(text); return false }
+  const warnings = []
+  page.window.alert = text => warnings.push(text)
+  page.window.confirm = () => true
   page.click(thread().querySelector('[data-history-delete]'))
+  assert.deepEqual(page.removals, [], 'single delete must not include a hidden parent')
   page.click(page.document.querySelector('[aria-label="批量选择"]'))
   await page.waitFor(() => thread().querySelector('[data-history-group-select]'), 'selection enabled')
   page.click(thread().querySelector('[data-history-group-select]'))
   const deleteSelected = () => page.document.querySelector('[data-history-bulk-bar] button[data-danger]')
   await page.waitFor(() => !deleteSelected().disabled, 'filtered group selected')
   page.click(deleteSelected())
-  assert.equal(prompts.length, 2)
-  for (const text of prompts) assert.match(text, /2 条记录（含列表外 1 条）、2 张结果图/)
+  assert.deepEqual(page.removals, [], 'bulk delete must not include a hidden parent')
+  assert.equal(warnings.length, 2)
+  for (const text of warnings) assert.match(text, /1 条记录.*未删除/)
   assert.deepEqual(page.errors, [])
   page.dom.window.close()
   entries.shift()
-  console.log('PASS filtered history DOM E2E: single and bulk deletion disclose hidden versions')
+  console.log('PASS filtered history DOM E2E: no requests for groups with hidden versions')
 
   addPaginatedHistory(entries)
   page = await openPage()
@@ -214,11 +219,13 @@ try {
   page.click(page.document.querySelector('[data-history-list] button[aria-label="删除"]'))
   await new Promise(resolve => setTimeout(resolve, 30))
   assert.equal(rowCount(), 1, 'cancelling the delete confirmation keeps the group')
+  assert.deepEqual(page.removals, [])
   let deleteConfirms = 0
   page.dom.window.confirm = () => { deleteConfirms += 1; return true }
   page.click(page.document.querySelector('[data-history-list] button[aria-label="删除"]'))
   await page.waitFor(() => pageNumber().value === '2' && rowCount() === 10, 'deleting the last group clamps the current page')
   assert.equal(deleteConfirms, 1, 'deleting a history group asks for confirmation first')
+  assert.deepEqual(page.removals, [['archive-16', 'archive-16-edit']])
   assert.equal(pageButton('下一页').disabled, true)
   assert.deepEqual(page.errors, [])
   console.log('PASS history pagination DOM E2E: grouped rows, navigation, page jump, restart and last-page deletion')

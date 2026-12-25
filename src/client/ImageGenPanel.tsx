@@ -2054,6 +2054,7 @@ export function ImageGenPanel(props: {
         setError(tt('edit.modelLimit', { count: referenceLimit }))
         return
       }
+      if (tab === 'edit' && !editReferences.confirmSubmission()) return
       const comparisonId = newComparisonId()
       if (targetCategory === undefined && historyCategoryFilter !== null) selectHistoryOverview(null)
       const comparisonFields = { comparisonId, comparisonModels: targetChoices.map(choice => choice.model) }
@@ -2745,11 +2746,17 @@ export function ImageGenPanel(props: {
   const deleteHistoryGroups = async (groups: HistoryGroup[], confirmMessage: string): Promise<void> => {
     if (groups.length === 0) return
     const ids = new Set(groups.flatMap(group => allGroupEntries(group).map(entry => entry.id)))
+    // Never widen a filtered action to include a hidden version. Bulk selection
+    // may also span pages or folders that have since been collapsed.
     const visibleIds = new Set(visibleHistoryGroups.flatMap(group => group.entries.map(entry => entry.id)))
+    const hidden = [...ids].filter(id => !visibleIds.has(id)).length
+    if (hidden > 0) {
+      window.alert(tt('history.deleteHidden', { hidden }))
+      return
+    }
     const affected = history.filter(entry => ids.has(entry.id))
     const scope = tt('history.deleteScope', {
       count: affected.length, images: affected.reduce((n, entry) => n + entry.images.length, 0),
-      hidden: affected.filter(entry => !visibleIds.has(entry.id)).length,
     })
     if (!window.confirm(`${confirmMessage}\n${scope}`)) return
     setHistory(previous => previous.filter(entry => !ids.has(entry.id)))
