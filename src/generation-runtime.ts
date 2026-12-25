@@ -10,14 +10,14 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { generateImage, ImageGenError, validateEditReferences, type UpstreamConfig } from './engine.ts'
+import { fanOutResult, generateImage, ImageGenError, validateEditReferences, type UpstreamConfig } from './engine.ts'
 import { detectImageMime } from './image-format.ts'
 import { SUBSCRIPTION_EDIT_REFERENCE_LIMIT } from './edit-reference-policy.ts'
 import { imageDimensions } from './image-dimensions.ts'
 import { vendorOf, type SubscriptionManager, type SubscriptionReferenceImage } from './subscription/manager.ts'
 import { appendHistory } from './history-store.ts'
 import { GenerationTaskQueue } from './task-queue.ts'
-import type { ChannelConfig, GeneratedImage, GenerateRequest, GenerateResult, HistoryEntry, HistoryEntryInput, SubscriptionProvider } from './protocol.ts'
+import type { ChannelConfig, GenerateRequest, GenerateResult, HistoryEntry, HistoryEntryInput, SubscriptionProvider } from './protocol.ts'
 
 /** A channel with its resolved API key (the settings doc holds the key
  *  separately so redacted reads never expose it). */
@@ -52,16 +52,27 @@ export class ImageGenerationRuntime {
 
   async run(request: GenerateRequest, signal?: AbortSignal): Promise<GenerateResult> {
     const view = this.resolve()
-    const channel = view.channels.find(candidate => candidate.id === request.channelId)
-      ?? view.channels.find(candidate => candidate.id === view.defaultChannelId)
-      ?? view.channels[0]
+    // Queued tasks and retries carry a resolved snapshot. Never migrate them
+    // to another provider or model when the settings change before execution.
+    const channel = request.channelId
+      ? view.channels.find(candidate => candidate.id === request.channelId)
+      : view.channels.find(candidate => candidate.id === view.defaultChannelId) ?? view.channels[0]
     if (channel === undefined) {
+      if (request.channelId) throw new ImageGenError('原生图渠道已不存在，请重新选择渠道和模型', 'channel-not-found')
       throw new ImageGenError('尚未配置任何渠道：请先打开「设置 → 生图配置」添加渠道并填写 API 地址与密钥', 'no-channels')
     }
+    const mapping = channel.models.find(model => model.alias === request.model.trim())
+    // Legacy callers may pass only a raw model and an empty channel catalog.
+    // A host-resolved alias always has an upstream snapshot, even if alias=id.
+    if (request.channelId && (request.upstream !== undefined || channel.models.length > 0)
+      && (!mapping || (request.upstream !== undefined && request.upstream !== mapping.id))) {
+      throw new ImageGenError(`渠道「${channel.name}」的模型映射已变更，请重新选择模型`, 'model-mapping-changed')
+    }
+    if (mapping !== undefined && request.upstream === undefined) request = { ...request, upstream: mapping.id }
     const started = performance.now()
     const createdAt = Date.now()
     const generated = channel.auth === 'subscription' && channel.subscription !== undefined
-      ? { images: await this.generateSubscription(channel.subscription, request, signal) }
+      ? await this.generateSubscription(channel.subscription, request, signal)
       : await generateImage({ apiUrl: channel.apiUrl, apiKey: channel.apiKey, apiUrlFull: channel.apiUrlFull, editViaGenerations: channel.editViaGenerations, protocol: channel.protocol, preset: channel.preset, channelName: channel.name, extraBody: channel.extraBody, ...channel.watermark === false ? { watermark: false } : {}, ...channel.promptExtend === false ? { promptExtend: false } : {}, ...view.downloadTimeoutMs === undefined ? {} : { downloadTimeoutMs: view.downloadTimeoutMs } } satisfies UpstreamConfig, request, { signal })
     const durationMs = Math.max(0, Math.round(performance.now() - started))
     const result: GenerateResult = {
@@ -92,8 +103,8 @@ export class ImageGenerationRuntime {
         } : {}),
         ...request.categoryId === undefined ? {} : { categoryId: request.categoryId },
         ...request.refName === undefined ? {} : { refName: request.refName },
-        ...request.channelId === undefined ? {} : { channelId: request.channelId },
-        ...request.channel === undefined ? {} : { channel: request.channel },
+        channelId: channel.id,
+        channel: channel.name,
         ...request.comparisonId === undefined ? {} : { comparisonId: request.comparisonId },
         ...request.comparisonModels === undefined ? {} : { comparisonModels: request.comparisonModels },
         ...request.workflow === undefined ? {} : { workflow: request.workflow },
@@ -110,28 +121,34 @@ export class ImageGenerationRuntime {
   }
 
   /** Generate images through one logged-in subscription account. */
-  private async generateSubscription(provider: SubscriptionProvider, request: GenerateRequest, signal?: AbortSignal): Promise<GeneratedImage[]> {
+  private async generateSubscription(provider: SubscriptionProvider, request: GenerateRequest, signal?: AbortSignal): Promise<GenerateResult> {
     if (request.mask !== undefined) throw new ImageGenError('订阅渠道暂不支持原生遮罩，请选择支持 images/edits 遮罩的 API 渠道', 'mask-unsupported')
-    if (this.subscriptions === undefined) {
+    const subscriptions = this.subscriptions
+    if (subscriptions === undefined) {
       throw new ImageGenError('当前部署未挂载 DSH Credentials，订阅账号不可用', 'subscription-unavailable')
     }
     if (request.mode === 'edit') validateEditReferences(request, SUBSCRIPTION_EDIT_REFERENCE_LIMIT)
     const references = request.mode === 'edit' ? subscriptionReferences(request) : []
     const count = Math.max(1, Math.min(4, Math.trunc(request.n) || 1))
-    const batches = await Promise.all(Array.from({ length: count }, async () => await this.subscriptions!.generate({
-      vendor: vendorOf(provider),
-      prompt: request.prompt,
-      size: request.size,
-      quality: request.quality,
-      ...(references.length > 0 ? { referenceImages: references } : {}),
-      ...(signal === undefined ? {} : { signal }),
-    })))
-    return batches.flatMap(batch => batch.flatMap(row => {
-      const bytes = Buffer.from(row.b64_json, 'base64')
-      const mime = detectImageMime(bytes)
-      if (mime === undefined) throw new ImageGenError('订阅图像返回了无法识别的图片格式', 'subscription-invalid-image')
-      return [{ b64: row.b64_json, mime, ...row.revisedPrompt === undefined ? {} : { revisedPrompt: row.revisedPrompt } }]
+    const settled = await Promise.allSettled(Array.from({ length: count }, async () => {
+      const batch = await subscriptions.generate({
+        vendor: vendorOf(provider),
+        prompt: request.prompt,
+        size: request.size,
+        quality: request.quality,
+        ...(references.length > 0 ? { referenceImages: references } : {}),
+        ...(signal === undefined ? {} : { signal }),
+      })
+      // Validate each response inside its own promise so a malformed batch
+      // cannot discard successful siblings before history is saved.
+      const images = batch.flatMap(row => {
+        const mime = detectImageMime(Buffer.from(row.b64_json, 'base64'))
+        return mime === undefined ? [] : [{ b64: row.b64_json, mime, ...row.revisedPrompt === undefined ? {} : { revisedPrompt: row.revisedPrompt } }]
+      })
+      if (images.length === 0) throw new ImageGenError('订阅图像返回了无法识别的图片格式', 'subscription-invalid-image')
+      return images
     }))
+    return fanOutResult(settled, count)
   }
 }
 

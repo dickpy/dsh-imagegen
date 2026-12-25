@@ -115,6 +115,34 @@ test('an explicit failure status word still fails the poll immediately', async t
   })
 })
 
+for (const [quality, seconds, modelScope] of [['1k', 240, false], ['4k', 360, false], ['8K', 600, true]]) {
+  test(`async ${quality} polling uses its ${seconds}s deadline without resubmitting`, async t => {
+    const provider = modelScope ? { ...upstream, apiUrl: 'https://api-inference.modelscope.cn/v1' } : upstream
+    let now = 1000, posts = 0, polls = 0
+    t.mock.method(Date, 'now', () => now)
+    t.mock.method(globalThis, 'fetch', async (_url, init) => {
+      if (init.method === 'POST') {
+        posts++
+        const accepted = { task_id: 'task-1' }
+        return Response.json(modelScope ? accepted : { data: [accepted] })
+      }
+      // Jump just short of the expected deadline, then just past it. A
+      // shorter deadline skips the second poll; a longer one keeps polling.
+      polls++
+      now += polls === 1 ? seconds * 1000 - 1 : 2
+      if (polls > 2) return Response.json({ status: 'failed' })
+      return Response.json({ task_status: 'running' })
+    })
+    await assert.rejects(generateImage(provider, { ...request, quality }), error => {
+      assert.equal(error.code, 'upstream-timeout')
+      assert.match(error.message, new RegExp(`${seconds} 秒.*running`))
+      return true
+    })
+    assert.equal(posts, 1)
+    assert.equal(polls, 2)
+  })
+}
+
 test('a non-JSON 5xx body keeps its status and is retried', async t => {
   let attempts = 0
   t.mock.method(globalThis, 'fetch', async () => {
