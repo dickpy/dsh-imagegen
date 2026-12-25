@@ -5031,6 +5031,7 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     } } },
     MutationObserver: jsdomWindow.MutationObserver,
     ResizeObserver: jsdomWindow.ResizeObserver,
+    Event: jsdomWindow.Event,
     CustomEvent: jsdomWindow.CustomEvent,
     HTMLElement: jsdomWindow.HTMLElement,
     FileReader: jsdomWindow.FileReader,
@@ -5181,8 +5182,10 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
   const toggleRoot = moduleStubs['react-dom/client'].createRoot(toggleHost)
   let toggleKey = 0
   const toggleStudio = async () => {
+    const wasActive = jsdomDocument.documentElement.hasAttribute('data-dsh-imagegen-active')
     toggleKey += 1
     toggleRoot.render(react.createElement(launcherPanel.component, { key: `toggle-${toggleKey}` }))
+    assert.ok(await waitUntil(() => jsdomDocument.documentElement.hasAttribute('data-dsh-imagegen-active') !== wasActive, 3000), 'launcher toggle ' + toggleKey + ' completed')
     await new Promise(resolve => setTimeout(resolve, 30))
   }
   for (let i = 0; i < 3; i += 1) {
@@ -5436,6 +5439,8 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     jsdomDocument.dispatchEvent(new jsdomWindow.CustomEvent('dsh-panel-activate', { detail: null }))
     await new Promise(resolve => setTimeout(resolve, 20))
     assert.equal(jsdomDocument.documentElement.hasAttribute('data-dsh-imagegen-active'), false, 'a conversation activation returns to the conversation')
+    // Reactivate before interacting with the studio. Hidden panels pause polling.
+    await toggleStudio()
 
     const updateTrigger = [...view.querySelectorAll('button')].find(button => button.textContent?.includes('更新 v9.9.9'))
     assert.ok(updateTrigger, 'new release opens the update popover')
@@ -6329,6 +6334,7 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     view.querySelector('button[class*="generateButton"]').click()
     await waitForSelector(view, '[data-result-preview-grid] img', 5000)
     assert.match(view.querySelector('[data-result-preview-grid] [data-generation-duration]')?.textContent ?? '', /^耗时 \d+分\d+秒$/, '#66: completed single-model results retain duration')
+    await toggleStudio() // close and reopen to verify result persistence
     await toggleStudio()
     assert.ok(await waitUntil(() => jsdomDocument.documentElement.hasAttribute('data-dsh-imagegen-active')))
     await new Promise(resolve => setTimeout(resolve, 30))
@@ -6413,9 +6419,11 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
       assert.equal(slot(1).querySelector('[data-generation-animation]'), null, 'failure stops only that slot animation')
       assert.ok(slot(0).querySelector('img'), 'another model failure does not hide completed images')
       comparisonTaskStates.set(ids[1], 'cancelled')
+      jsdomDocument.dispatchEvent(new jsdomWindow.Event('dsh-imagegen:task-activity'))
       assert.ok(await waitUntil(() => slot(1)?.textContent.includes('已取消'), 5000))
       assert.equal(slot(1).querySelector('[data-generation-animation]'), null)
       comparisonTaskStates.set(ids[1], 'completed')
+      jsdomDocument.dispatchEvent(new jsdomWindow.Event('dsh-imagegen:task-activity'))
       assert.ok(await waitUntil(() => view.querySelectorAll('[data-comparison-task] img').length === 2, 5000))
       assert.equal(view.querySelectorAll('[data-comparison-task] [data-generation-animation]').length, 0, 'all animations unmount when all models finish')
       assert.equal(slot(0).querySelector('[data-generation-duration]')?.textContent, firstDuration, '#66: earlier duration stays fixed while other models finish')
@@ -6426,7 +6434,7 @@ await check('E1 client apply mounts the sidebar entry and studio (jsdom)', async
     }
 
     // Earlier native-new-session coverage closed the studio; reopen it first.
-    await toggleStudio()
+    if (!jsdomDocument.documentElement.hasAttribute('data-dsh-imagegen-active')) await toggleStudio()
     await new Promise(resolve => setTimeout(resolve, 40))
     // The prompt-reverse entry sits in the result card's right-click menu:
     // it opens the dialog with that image, stages it as a canvas asset, posts

@@ -170,9 +170,10 @@ export class GenerationTaskQueue {
     const drop = new Set(ordered.length > RETAINED_TERMINAL_TASKS
       ? ordered.slice(0, ordered.length - RETAINED_TERMINAL_TASKS)
       : [])
-    let bytes = ordered.reduce((total, index) => total + resultBytes(this.tasks[index]!), 0)
+    let bytes = ordered.reduce((total, index) => total + (drop.has(index) ? 0 : resultBytes(this.tasks[index]!)), 0)
     for (const index of ordered) {
-      if (bytes <= this.maxTerminalResultBytes) break
+      // Keep the newest completion retrievable even for one oversized batch.
+      if (bytes <= this.maxTerminalResultBytes || index === ordered.at(-1)) break
       if (drop.has(index)) continue
       bytes -= resultBytes(this.tasks[index]!)
       drop.add(index)

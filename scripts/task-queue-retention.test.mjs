@@ -97,3 +97,13 @@ test('terminal results are evicted by decoded byte budget and summaries drop ref
   assert.equal(queue.summaries().every(summary => summary.request.refName === undefined), true)
   assert.equal(sanitizeRefName('a.png、a.png、b.png'), 'a.png、b.png')
 })
+
+test('one oversized batch remains retrievable until a newer result replaces it', async () => {
+  const queue = new GenerationTaskQueue(async () => ({ images: [{ b64: 'YWJj', mime: 'image/png' }] }), 1, 2)
+  for (const name of ['first', 'second']) {
+    const { id } = queue.submit(requestOf(name))
+    await waitFor(() => queue.get(id)?.status === 'completed')
+    assert.equal(queue.get(id).result.images[0].b64, 'YWJj')
+    assert.equal(queue.list().length, 1)
+  }
+})

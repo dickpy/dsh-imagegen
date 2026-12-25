@@ -373,6 +373,8 @@ async function historyImagesToGenerated(refs: HistoryImageRef[]): Promise<Genera
  * it on the host. List views never have to keep decoded 8K originals in
  * browser memory after the first visit.
  */
+// Serialize cold-cache decodes so a page of 8K images never starts all at once.
+let thumbnailTail: Promise<void> = Promise.resolve()
 const thumbnailInflight = new Map<string, Promise<string | undefined>>()
 
 async function makeCachedThumb(api: ImageGenApi, kind: 'history' | 'gallery', ref: HistoryImageRef): Promise<string | undefined> {
@@ -381,35 +383,38 @@ async function makeCachedThumb(api: ImageGenApi, kind: 'history' | 'gallery', re
   const key = `${kind}:${file}`
   const pending = thumbnailInflight.get(key)
   if (pending !== undefined) return pending
-  const task = (async () => {
+  const task = thumbnailTail.then(async () => {
     const probe = document.createElement('canvas')
     if (probe.getContext('2d') === null) return undefined
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
         const image = new Image()
         image.onload = () => {
-          const width0 = image.naturalWidth || 1
-          const height0 = image.naturalHeight || 1
-          const scale = Math.min(1, 256 / Math.max(width0, height0))
-          const canvas = document.createElement('canvas')
-          canvas.width = Math.max(1, Math.round(width0 * scale))
-          canvas.height = Math.max(1, Math.round(height0 * scale))
-          const context = canvas.getContext('2d')
-          if (context === null) { reject(new Error('canvas unavailable')); return }
-          context.drawImage(image, 0, 0, canvas.width, canvas.height)
-          const encoded = canvas.toDataURL('image/jpeg', 0.72)
-          if (!encoded.startsWith('data:image/jpeg;base64,')) { reject(new Error('thumbnail encoding failed')); return }
-          resolve(encoded)
+          try {
+            const width0 = image.naturalWidth || 1
+            const height0 = image.naturalHeight || 1
+            const scale = Math.min(1, 256 / Math.max(width0, height0))
+            const canvas = document.createElement('canvas')
+            canvas.width = Math.max(1, Math.round(width0 * scale))
+            canvas.height = Math.max(1, Math.round(height0 * scale))
+            const context = canvas.getContext('2d')
+            if (context === null) { reject(new Error('canvas unavailable')); return }
+            context.drawImage(image, 0, 0, canvas.width, canvas.height)
+            const encoded = canvas.toDataURL('image/jpeg', 0.72)
+            if (!encoded.startsWith('data:image/jpeg;base64,')) { reject(new Error('thumbnail encoding failed')); return }
+            resolve(encoded)
+          } catch (error) { reject(error) }
         }
         image.onerror = () => reject(new Error('image decode failed'))
         image.src = ref.url
       })
       const saved = await api.saveThumbnail(kind, file, dataUrl)
-      return saved === undefined ? undefined : `${saved}?v=${Date.now()}`
+      return saved === undefined ? dataUrl : `${saved}?v=${Date.now()}`
     } catch {
       return undefined
     }
-  })()
+  })
+  thumbnailTail = task.then(() => {}, () => {})
   thumbnailInflight.set(key, task)
   try { return await task } finally { thumbnailInflight.delete(key) }
 }
@@ -1657,6 +1662,7 @@ export function ImageGenPanel(props: {
     const POLL_IDLE_MS = 15_000
     let disposed = false
     let refreshing = false
+    let activityPending = false
     let timer = 0
     let nextDelay = POLL_IDLE_MS
     const visible = (): boolean => typeof document === 'undefined' || (document.visibilityState ?? 'visible') !== 'hidden'
@@ -1774,7 +1780,8 @@ export function ImageGenPanel(props: {
           // A transient host error must not stop the polling loop.
         } finally {
           refreshing = false
-          schedule(nextDelay)
+          schedule(activityPending ? 50 : nextDelay)
+          activityPending = false
         }
       })()
     }
@@ -1783,9 +1790,10 @@ export function ImageGenPanel(props: {
       if (document.visibilityState === 'visible') refresh()
     }
     const onTaskActivity = (): void => {
-      // A submit/retry/cancel from this client must not wait for the idle backoff.
-      window.clearTimeout(timer)
-      refresh()
+      // Let callers record submitted IDs before hydrating fast completions.
+      // Coalesce bursts without losing activity during an in-flight request.
+      if (refreshing) activityPending = true
+      else schedule(50)
     }
     document.addEventListener('visibilitychange', onVisibility)
     document.addEventListener(TASK_ACTIVITY_EVENT, onTaskActivity)
