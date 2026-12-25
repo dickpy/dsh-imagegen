@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import type { CanvasAnnotation, CanvasAssetRef, CanvasConnection, CanvasDocument, CanvasFileKind, CanvasLayerInfo, CanvasLayerPlanItem, CanvasNode, CanvasRect, CanvasSkillConfigApplyResult, CanvasSkillConfigField, CanvasSkillConfigSaveResult, CanvasSkillConfigStep, CanvasSkillConfigView, CanvasSkillDescriptor, CanvasSkillLibrary, CanvasSkillOutput, CanvasSkillRunRequest, CanvasSkillTask, CanvasSketchStroke, GenerateRequest, GenerationTask, HistoryEntry } from '../protocol.ts'
 import type { ImageGenApi } from './api.ts'
+import { appendCanvasOutput, applyLayerBatch, CanvasDraft, type LayerBatch } from './canvas-session.ts'
 import { EDIT_REFERENCE_LIMIT, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
 import { errorMessage, tt } from './helpers.ts'
 import { autoRemoveBackground, canvasToDataUrl, compositeAnnotatedResult, containRect, cropRaster, drawAnnotation, loadRaster, rectBetween, transparencyRatio } from './image-ops.ts'
@@ -1368,7 +1369,11 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
 
   const rootRef = useRef<HTMLElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
-  const documentRef = useRef<CanvasDocument | null>(null)
+  const [documentRef] = useState(() => new CanvasDraft())
+  const navigating = useRef(false)
+  const deleting = useRef(false)
+  const saveTimer = useRef<number | undefined>(undefined)
+  const [pendingLayers, setPendingLayers] = useState<LayerBatch[]>([])
   const selectedIdsRef = useRef<Set<string>>(selectedIds)
   const dragRef = useRef<NodeDragState | null>(null)
   const panRef = useRef<PanState | null>(null)
@@ -1376,7 +1381,6 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
   const resizeRef = useRef<ResizeState | null>(null)
   const marqueeRef = useRef<MarqueeState | null>(null)
   const panFrameRef = useRef<number | null>(null)
-  const syncedRef = useRef('')
   const processedTasks = useRef(new Set<string>())
   const processedImport = useRef('')
   const localTaskIds = useRef(new Set<string>())
@@ -1386,7 +1390,6 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
   const futureRef = useRef<string[]>([])
   const composerTargetRef = useRef<string | null>(null)
 
-  documentRef.current = document
   selectedIdsRef.current = selectedIds
 
   // Mirror the active canvas and selection to the host so Agent tools can act
@@ -1440,8 +1443,10 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
   }, [])
 
   const updateDocument = useCallback((updater: (previous: CanvasDocument) => CanvasDocument): void => {
-    setDocument(previous => previous === null ? previous : updater(previous))
-  }, [])
+    if (!documentRef.current) return
+    documentRef.current = updater(documentRef.current)
+    setDocument(documentRef.current)
+  }, [documentRef])
 
   const mutate = useCallback((updater: (previous: CanvasDocument) => CanvasDocument): void => {
     beginHistory()
@@ -1454,10 +1459,10 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     if (snapshot === undefined || current === null) return
     pastRef.current = pastRef.current.slice(0, -1)
     futureRef.current = [...futureRef.current, JSON.stringify(current)]
-    setDocument(JSON.parse(snapshot) as CanvasDocument)
+    updateDocument(() => ({ ...JSON.parse(snapshot) as CanvasDocument, revision: current.revision, updatedAt: current.updatedAt }))
     setHistoryVersion(version => version + 1)
     setSelectedIds(new Set()); setSelectedConnectionId(null)
-  }, [])
+  }, [updateDocument])
 
   const redo = useCallback((): void => {
     const snapshot = futureRef.current[futureRef.current.length - 1]
@@ -1465,10 +1470,10 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     if (snapshot === undefined || current === null) return
     futureRef.current = futureRef.current.slice(0, -1)
     pastRef.current = [...pastRef.current.slice(-HISTORY_LIMIT), JSON.stringify(current)]
-    setDocument(JSON.parse(snapshot) as CanvasDocument)
+    updateDocument(() => ({ ...JSON.parse(snapshot) as CanvasDocument, revision: current.revision, updatedAt: current.updatedAt }))
     setHistoryVersion(version => version + 1)
     setSelectedIds(new Set()); setSelectedConnectionId(null)
-  }, [])
+  }, [updateDocument])
 
   const setViewport = useCallback((viewport: CanvasDocument['viewport']): void => {
     updateDocument(previous => ({ ...previous, viewport }))
@@ -1976,7 +1981,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       const task = await api.canvasSkillRun(request)
       setSkillRuns(previous => {
         // Several runs on one node stack their cards instead of overlapping.
-        const stack = Object.values(previous).filter(trace => trace.nodeId === focus).length
+        const stack = Object.values(previous).filter(trace => trace.canvasId === current.id && trace.nodeId === focus).length
         const source = current.nodes.find(node => node.id === focus)
         const rect = source === undefined
           ? { x: 0, y: 0, width: RUN_NODE_SIZE.width, height: RUN_NODE_SIZE.height }
@@ -2144,46 +2149,25 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
 
   /** Mutation applier for one finished skill run: the produced nodes and edges
    *  land in the current document, and the source nodes keep a provenance tag. */
-  const applySkillOutput = useCallback((task: CanvasSkillTask, sourceNodeIds: string[]): number => {
-    const output = task.output
-    if (output === undefined) return 0
-    const nodes = output.nodes ?? []
-    const connections = output.connections ?? []
-    if (nodes.length === 0) return 0
-    const ids = new Set(nodes.map(node => node.id))
-    mutate(previous => ({
-      ...previous,
-      nodes: [
-        ...previous.nodes.map(node => sourceNodeIds.includes(node.id)
-          ? {
-              ...node,
-              metadata: {
-                ...node.metadata,
-                skill: {
-                  id: task.skillId,
-                  label: task.label ?? task.skillId,
-                  sourceNodeIds: [...sourceNodeIds],
-                  createdAt: Date.now(),
-                },
-              },
-            }
-          : node),
-        ...nodes,
-      ],
-      connections: [
-        ...previous.connections,
-        ...connections.filter(connection => ids.has(connection.toNodeId)
-          && !previous.connections.some(existing => existing.fromNodeId === connection.fromNodeId && existing.toNodeId === connection.toNodeId)),
-      ],
+  const applySkillOutput = useCallback((trace: SkillRunTrace): void => {
+    const current = documentRef.current
+    if (!current || !trace.output) return
+    const next = appendCanvasOutput(current, trace.canvasId, trace.output.nodes, trace.output.connections)
+    if (current === next) return
+    const skill = { id: trace.skillId, label: trace.label, sourceNodeIds: [...trace.ids], createdAt: Date.now() }
+    mutate(() => ({
+      ...next,
+      nodes: next.nodes.map(node => trace.ids.includes(node.id) ? { ...node, metadata: { ...node.metadata, skill } } : node),
     }))
-    setSelectedIds(new Set(nodes.map(node => node.id)))
-    return nodes.length
-  }, [mutate])
+    setSelectedIds(new Set(trace.output.nodes.map(node => node.id)))
+    setNotice(tt('canvas.skills.runDone', { count: next.nodes.length - current.nodes.length }))
+  }, [documentRef, mutate])
 
   /** Poll the host while runs are alive; runs are serialized host-side, so a
    *  single interval keeps every run card honest without a request storm. The
    *  live map is read through a ref, so only the live count drives the effect. */
   const activeSkillRunCount = Object.values(skillRuns).filter(trace => trace.status === 'queued' || trace.status === 'running').length
+  const visibleSkillRuns = Object.entries(skillRuns).filter(([, trace]) => trace.canvasId === document?.id && trace.status !== 'pending')
   useEffect(() => {
     skillRunsRef.current = skillRuns
   }, [skillRuns])
@@ -2198,33 +2182,26 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
         let snapshot: CanvasSkillTask
         try {
           snapshot = await api.canvasSkillTask(taskId)
-        } catch {
+        } catch (caught) {
+          if (disposed) return
           // A dropped task (host restart) must not spin forever.
-          setSkillRuns(previous => {
-            const next = { ...previous }
-            delete next[taskId]
-            return next
+          setSkillRuns(previous => !previous[taskId] ? previous : {
+            ...previous, [taskId]: { ...previous[taskId]!, status: 'failed', error: errorMessage(caught) },
           })
           continue
         }
         if (disposed) return
         if (snapshot.status === 'completed') {
-          if (documentRef.current?.id === entry.canvasId) {
-            const added = applySkillOutput(snapshot, entry.ids)
-            setNotice(tt('canvas.skills.runDone', { count: added }))
-            setSkillRuns(previous => { const next = { ...previous }; delete next[taskId]; return next })
-          } else {
-            // The user switched canvases mid-run: hold the result on the card
-            // and graft it when the origin canvas is open again.
-            setSkillRuns(previous => previous[taskId] === undefined
-              ? previous
-              : { ...previous, [taskId]: { ...previous[taskId]!, status: 'pending', output: snapshot.output } })
-          }
+          // All results go through the same canvas-scoped handoff, including
+          // completions racing with project navigation or cancellation.
+          setSkillRuns(previous => previous[taskId] === undefined
+            ? previous
+            : { ...previous, [taskId]: { ...previous[taskId]!, status: 'pending', output: snapshot.output } })
           continue
         }
         if (snapshot.status === 'failed' || snapshot.status === 'cancelled') {
           if (snapshot.status === 'cancelled') {
-            setNotice(tt('canvas.skills.runCancelled'))
+            if (documentRef.current?.id === entry.canvasId) setNotice(tt('canvas.skills.runCancelled'))
             setSkillRuns(previous => { const next = { ...previous }; delete next[taskId]; return next })
             continue
           }
@@ -2233,12 +2210,12 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
             && skillCatalog !== null
             && !skillCatalog.installed.includes(failed.skillName)
           const text = snapshot.error ?? tt('canvas.skills.runFailed', { message: '' })
-          setError(text)
+          if (documentRef.current?.id === entry.canvasId) setError(text)
           // A missing skill is the one failure the canvas can fix itself:
           // offer the install right in the toast instead of a dead-end error.
           // The action is bound to this exact message so a later, unrelated
           // error never inherits a stale button.
-          setErrorAction(missing && failed !== undefined
+          if (documentRef.current?.id === entry.canvasId) setErrorAction(missing && failed !== undefined
             ? { label: tt('canvas.skills.installNow'), run: () => openSkillLibrary(failed.installUrl ?? ''), forError: text }
             : null)
           // The run card stays on the canvas with the error + retry actions.
@@ -2256,28 +2233,28 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
         }
       }
     }
-    const timer = window.setInterval(() => { void tick() }, 1500)
-    void tick()
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [activeSkillRunCount, api, applySkillOutput, skillCatalog])
+    let timer: number | undefined
+    const poll = async (): Promise<void> => {
+      await tick()
+      if (!disposed) timer = window.setTimeout(() => { void poll() }, 1500)
+    }
+    void poll()
+    return () => { disposed = true; window.clearTimeout(timer) }
+  }, [activeSkillRunCount, api, documentRef, skillCatalog])
 
   /** A run that finished while another canvas was open lands as soon as its
    *  own canvas is shown again. */
-  const pendingSkillOutputs = Object.entries(skillRuns).filter(([, trace]) => trace.status === 'pending' && trace.canvasId === document?.id)
   useEffect(() => {
-    if (pendingSkillOutputs.length === 0) return
-    for (const [taskId, trace] of pendingSkillOutputs) {
-      if (trace.output !== undefined) {
-        const added = applySkillOutput({ skillId: trace.skillId, label: trace.label, output: trace.output } as CanvasSkillTask, trace.ids)
-        setNotice(tt('canvas.skills.runDone', { count: added }))
-      }
+    if (!document || document.id !== documentRef.current?.id) return
+    for (const [taskId, trace] of Object.entries(skillRuns)) {
+      if (trace.status !== 'pending' || trace.canvasId !== document.id) continue
+      applySkillOutput(trace)
       setSkillRuns(previous => { const next = { ...previous }; delete next[taskId]; return next })
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingSkillOutputs.length, document?.id, applySkillOutput])
+  }, [skillRuns, document?.id, documentRef, applySkillOutput])
 
-  /** Reopen recovery: a canvas with live host-side runs rebuilds its run cards
-   *  (page reload or canvas switch loses the browser-side traces). */
+  /** The host lists only active tasks. Merge them without dropping other
+   * canvases' live or pending cards, and ignore late reads after switching. */
   const seedSkillRuns = useCallback(async (canvasId: string): Promise<void> => {
     let tasks: CanvasSkillTask[]
     try {
@@ -2286,13 +2263,11 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       return
     }
     setSkillRuns(previous => {
-      const next: Record<string, SkillRunTrace> = {}
-      for (const [taskId, trace] of Object.entries(previous)) {
-        if (trace.canvasId === canvasId && trace.status !== 'pending') next[taskId] = trace
-      }
       const current = documentRef.current
+      if (current?.id !== canvasId) return previous
+      const next = { ...previous }
       for (const task of tasks) {
-        if (next[task.id] !== undefined) continue
+        if (task.canvasId !== canvasId || next[task.id] !== undefined) continue
         const sourceId = task.nodeIds?.find(id => current?.nodes.some(node => node.id === id)) ?? task.nodeIds?.[0]
         const source = current?.nodes.find(node => node.id === sourceId)
         if (source === undefined) continue
@@ -2307,7 +2282,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
           phase: task.phase ?? 'running',
           status: task.status === 'queued' ? 'queued' : 'running',
           startedAt: task.startedAt,
-          rect: runRectOf(source, Object.values(next).filter(trace => trace.nodeId === source.id).length),
+          rect: runRectOf(source, Object.values(next).filter(trace => trace.canvasId === canvasId && trace.nodeId === source.id).length),
         }
       }
       return next
@@ -2515,8 +2490,9 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
   /** 图层拆分: ask the host chat model for a layer plan, then materialize it as
    *  editable canvas nodes (text cards, matted object stickers, background). */
   const splitLayers = useCallback(async (node: CanvasNode): Promise<void> => {
+    const origin = documentRef.current
     const asset = usableAsset(node)
-    if (asset === undefined) return
+    if (!origin || asset === undefined) return
     if (!promptReady) { setError(tt('canvas.skills.noChat')); onOpenSettings?.('enhancement'); return }
     setError(null)
     await withNodeBusy(node.id, tt('canvas.splittingLayers'), async () => {
@@ -2548,7 +2524,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
         return { layer, width, height: Math.max(72, Math.round(width / Math.max(boxAspect, 0.05))) }
       }).filter(item => item.width > 0)
       const columnHeight = planned.reduce((sum, item) => sum + item.height + LAYER_COLUMN_GAP, 0)
-      const originX = freeColumnX(node, documentRef.current?.nodes ?? [], columnHeight, LAYER_COLUMN_WIDTH)
+      const originX = freeColumnX(node, origin.nodes, columnHeight, LAYER_COLUMN_WIDTH)
       let cursorY = node.y
       for (const item of planned) {
         const layer = item.layer
@@ -2585,10 +2561,25 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
         }
         cursorY += item.height + LAYER_COLUMN_GAP
       }
-      mutate(previous => ({ ...previous, nodes: [...previous.nodes, ...created], connections: [...previous.connections, ...connections] }))
-      setNotice(tt('canvas.layerSplitDone', { count: created.length }))
+      setPendingLayers(previous => [...previous, { canvasId: origin.id, sourceId: node.id, assetId: asset.assetId, nodes: created, connections }])
     })
-  }, [api, mutate, onOpenSettings, promptReady, withNodeBusy])
+  }, [api, documentRef, onOpenSettings, promptReady, withNodeBusy])
+
+  useEffect(() => {
+    if (!document || documentRef.current?.id !== document.id) return
+    for (const batch of pendingLayers) {
+      const current = documentRef.current
+      if (!current || batch.canvasId !== current.id) continue
+      const next = applyLayerBatch(current, batch)
+      if (current !== next) {
+        mutate(() => next)
+        setNotice(tt('canvas.layerSplitDone', { count: batch.nodes.length }))
+      } else if (!current.nodes.some(node => node.id === batch.sourceId && usableAsset(node)?.assetId === batch.assetId)) {
+        setError(tt('poster.sourceChanged'))
+      }
+      setPendingLayers(previous => previous.filter(item => item !== batch))
+    }
+  }, [document?.id, documentRef, mutate, pendingLayers])
 
 
   // ----------------------------------------------------------- generation
@@ -2942,7 +2933,16 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
 
   // -------------------------------------------------------------- loading
 
+  const openDocument = useCallback((stored: CanvasDocument, draft = normalizeConfigNodeSizes(stored)): void => {
+    documentRef.open(stored, draft)
+    setDocument(draft)
+    setSelectedIds(new Set()); setSelectedConnectionId(null)
+    setSaveState('saved'); setConfirmDeleteProject(false)
+    pastRef.current = []; futureRef.current = []; setHistoryVersion(version => version + 1)
+  }, [documentRef])
+
   useEffect(() => {
+    if (documentRef.current !== null) return
     let disposed = false
     void api.canvasList().then(async list => {
       if (disposed) return
@@ -2950,50 +2950,39 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       const first = created === null ? await api.canvasRead(list[0]!.id) : seedDocument(created)
       if (disposed) return
       setProjects(created === null ? list : [summaryOf(first)])
-      setDocument(normalizeConfigNodeSizes(first))
-      syncedRef.current = JSON.stringify(created ?? first)
-      setSaveState('saved')
+      openDocument(created ?? first, normalizeConfigNodeSizes(first))
     }).catch(caught => { if (!disposed) { setError(caught instanceof Error ? caught.message : String(caught)); setSaveState('error') } })
     return () => { disposed = true }
-  }, [api, seedDocument])
+  }, [api, seedDocument, openDocument, documentRef])
 
-  useEffect(() => {
-    if (document === null || saveState === 'loading') return
-    const key = JSON.stringify(document)
-    if (key === syncedRef.current) return
-    setSaveState('saving')
-    const timer = window.setTimeout(() => {
-      const saveWithRetry = async (): Promise<CanvasDocument> => {
-        try {
-          return await api.canvasSave(document, document.revision)
-        } catch (caught) {
-          // Another window saved the same canvas meanwhile: rebase on the
-          // server revision and retry once so concurrent editing self-heals.
-          const message = caught instanceof Error ? caught.message : String(caught)
-          if (!message.includes('其他窗口')) throw caught
-          const server = await api.canvasRead(document.id)
-          return await api.canvasSave(document, server.revision)
-        }
-      }
-      void saveWithRetry().then(next => {
-        // A save may finish while a local operation (such as poster editing)
-        // added nodes. Keep those edits and carry forward only the server revision.
-        // Also ignore responses from a canvas the user has already left.
-        if (documentRef.current?.id !== next.id) return
-        syncedRef.current = JSON.stringify(next)
-        setDocument(current => {
-          if (current === null || current.id !== next.id) return current
-          return JSON.stringify(current) === key ? next : { ...current, revision: next.revision }
-        })
+  const flushCanvas = useCallback(async (): Promise<boolean> => {
+    window.clearTimeout(saveTimer.current)
+    if (deleting.current) return false
+    try {
+      await documentRef.flush((draft, revision) => api.canvasSave(draft, revision), (next, latest) => {
+        setDocument(latest)
         setProjects(previous => {
           const favorite = previous.find(item => item.id === next.id)?.favorite === true
           return [summaryOf(next, favorite), ...previous.filter(item => item.id !== next.id)]
         })
-        setSaveState('saved')
-      }).catch(caught => { setError(caught instanceof Error ? caught.message : String(caught)); setSaveState('error') })
-    }, 650)
+      })
+      setSaveState('saved')
+      return true
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught))
+      setSaveState('error')
+      return false
+    }
+  }, [api, documentRef])
+
+  useEffect(() => {
+    if (document === null || document !== documentRef.current) return
+    if (!documentRef.dirty) { setSaveState('saved'); return }
+    setSaveState('saving')
+    const timer = window.setTimeout(() => { void flushCanvas() }, 650)
+    saveTimer.current = timer
     return () => window.clearTimeout(timer)
-  }, [api, document, saveState])
+  }, [document, documentRef, flushCanvas])
 
   // ---------------------------------------------------------- composer sync
 
@@ -3478,25 +3467,19 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
 
   // ------------------------------------------------------------ projects
 
-  const newCanvas = useCallback(async (): Promise<void> => {
+  const selectProject = useCallback(async (id?: string): Promise<void> => {
+    if (navigating.current || saveState === 'loading' || (documentRef.current && documentRef.current.id === id)) return
+    navigating.current = true
     try {
-      const created = await api.canvasCreate(tt('canvas.untitled'))
-      const next = seedDocument(created)
-      setProjects(previous => [summaryOf(next), ...previous])
-      setDocument(next); setSelectedIds(new Set()); setSelectedConnectionId(null)
-      syncedRef.current = JSON.stringify(created); setSaveState('saved')
-      pastRef.current = []; futureRef.current = []; setHistoryVersion(version => version + 1)
+      if (!await flushCanvas()) return
+      const next = id === undefined ? await api.canvasCreate(tt('canvas.untitled')) : await api.canvasRead(id)
+      if (id === undefined) setProjects(previous => [summaryOf(next), ...previous])
+      // A background result (or another edit) may have arrived during the read.
+      if (!await flushCanvas()) return
+      openDocument(next, id === undefined ? seedDocument(next) : normalizeConfigNodeSizes(next))
     } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)) }
-  }, [api, seedDocument])
-
-  const selectProject = useCallback(async (id: string): Promise<void> => {
-    try {
-      const next = await api.canvasRead(id)
-      setDocument(normalizeConfigNodeSizes(next)); setSelectedIds(new Set()); setSelectedConnectionId(null)
-      syncedRef.current = JSON.stringify(next); setSaveState('saved')
-      pastRef.current = []; futureRef.current = []; setHistoryVersion(version => version + 1)
-    } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)) }
-  }, [api])
+    finally { navigating.current = false }
+  }, [api, documentRef, flushCanvas, openDocument, saveState, seedDocument])
 
   const currentProject = projects.find(project => project.id === document?.id)
   const favoriteProjects = projects.filter(project => project.favorite === true)
@@ -3515,23 +3498,31 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
 
   const removeCurrentProject = useCallback(async (): Promise<void> => {
     const current = documentRef.current
-    if (current === null) return
+    if (current === null || navigating.current) return
+    navigating.current = true
     try {
+      if (!await flushCanvas()) return
+      deleting.current = true
       const remaining = await api.canvasRemove(current.id)
+      // Do not flush a deleted document back into the store.
+      window.clearTimeout(saveTimer.current)
+      documentRef.current = null
+      setDocument(null)
+      setSkillRuns(previous => Object.fromEntries(Object.entries(previous).filter(([, trace]) => trace.canvasId !== current.id)))
+      setPendingLayers(previous => previous.filter(batch => batch.canvasId !== current.id))
       setConfirmDeleteProject(false)
       const nextId = remaining[0]?.id
       if (nextId === undefined) {
         const created = await api.canvasCreate(tt('canvas.untitled'))
         const created2 = seedDocument(created)
-        setProjects([summaryOf(created2)]); setDocument(created2)
-        syncedRef.current = JSON.stringify(created); setSaveState('saved')
+        setProjects([summaryOf(created2)]); openDocument(created, created2)
       } else {
         setProjects(remaining)
-        await selectProject(nextId)
+        openDocument(await api.canvasRead(nextId))
       }
-      setSelectedIds(new Set()); setSelectedConnectionId(null)
-    } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)) }
-  }, [api, selectProject, seedDocument])
+    } catch (caught) { setError(caught instanceof Error ? caught.message : String(caught)); setSaveState('error') }
+    finally { deleting.current = false; navigating.current = false }
+  }, [api, documentRef, flushCanvas, openDocument, seedDocument])
 
   // -------------------------------------------------------------- derived
 
@@ -3625,7 +3616,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
     const hasFile = isFile && asset !== undefined && asset.url !== ''
     /** Only config nodes are excluded: every content node can feed a skill. */
     const skillable = !isConfig
-    const skillRun = Object.entries(skillRuns).find(([, entry]) => entry.nodeId === node.id)
+    const skillRun = visibleSkillRuns.find(([, entry]) => entry.nodeId === node.id)
     const isTextual = node.type === 'text' || isConfig
     const isTextNode = node.type === 'text'
     const annotating = annotateNodeId === node.id && hasImage && !isSketch
@@ -3961,7 +3952,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
         })() : null}
         {/* Live skill runs: an animated edge grows out of the source node into
             the ephemeral run card (removed once outputs take over). */}
-        {Object.entries(skillRuns).map(([taskId, trace]) => {
+        {visibleSkillRuns.map(([taskId, trace]) => {
           const from = nodeById.get(trace.nodeId)
           if (from === undefined || trace.status === 'pending') return null
           const start = nodeAnchor(from, 'right')
@@ -4203,7 +4194,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
           {otherProjects.map(project => <option key={project.id} value={project.id}>{project.title}</option>)}
         </optgroup> : null}
       </Select>
-      <IconButton name="new" label={tt('canvas.newCanvas')} onClick={() => { void newCanvas() }} />
+      <IconButton name="new" label={tt('canvas.newCanvas')} onClick={() => { void selectProject() }} />
       <IconButton
         name={currentFavorite ? 'favoriteFilled' : 'favorite'}
         label={currentFavorite ? tt('canvas.unfavoriteCanvas') : tt('canvas.favoriteCanvas')}
@@ -4273,7 +4264,7 @@ export function CanvasWorkspace(props: CanvasWorkspaceProps): React.JSX.Element 
       <div className={css.world} style={{ transform: `translate(${document?.viewport.x ?? 0}px, ${document?.viewport.y ?? 0}px) scale(${document?.viewport.k ?? 1})` }}>
         {renderConnections()}
         {document?.nodes.map(renderNode)}
-        {Object.entries(skillRuns).map(([taskId, trace]) => <SkillRunCard
+        {visibleSkillRuns.map(([taskId, trace]) => <SkillRunCard
           key={taskId}
           taskId={taskId}
           trace={trace}
