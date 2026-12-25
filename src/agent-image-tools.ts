@@ -227,8 +227,8 @@ export function resolveAgentImageModel(config: AgentImageToolConfig, requested: 
   return preferred ?? hosting[0]!
 }
 
-function findAgentImageTask(runtime: ImageGenerationRuntime, id: string): GenerationTask {
-  const task = runtime.queue.list().find(candidate => candidate.id === id)
+async function findAgentImageTask(runtime: ImageGenerationRuntime, id: string): Promise<GenerationTask> {
+  const task = await runtime.queue.getFull(id)
   if (task === undefined) throw new ImageGenError(`Image generation task ${id} was not found.`, 'task-not-found')
   return task
 }
@@ -284,14 +284,9 @@ export function waitForAgentImageTask(runtime: ImageGenerationRuntime, id: strin
       runtime.queue.cancel(id)
       rejectTask(timeout)
     }, timeoutMs)
-    let current: GenerationTask
-    try {
-      current = findAgentImageTask(runtime, id)
-    } catch (error) {
-      reject(error)
-      return
-    }
-    if (isFinalTask(current)) resolve(current)
+    void findAgentImageTask(runtime, id).then(current => {
+      if (isFinalTask(current)) resolve(current)
+    }, reject)
   })
 }
 
@@ -544,7 +539,6 @@ export function registerAgentImageTools(
       images,
     }
   }
-  const findTask = (id: string): GenerationTask => findAgentImageTask(runtime, id)
   const waitForTask = (id: string, signal: AbortSignal | undefined, timeoutMs?: number): Promise<GenerationTask> => waitForAgentImageTask(runtime, id, signal, timeoutMs)
   const disposers = [
     ctx.tools.register(defineTool({
@@ -715,7 +709,7 @@ export function registerAgentImageTools(
       presentResult: presentImageResult,
       async execute(args) {
         ensureConfigured()
-        return taskResult(findTask(args.task_id))
+        return taskResult(await findAgentImageTask(runtime, args.task_id))
       },
     })),
     ctx.tools.register(defineTool({
@@ -732,7 +726,7 @@ export function registerAgentImageTools(
         ensureConfigured()
         const task = runtime.queue.cancel(args.task_id)
         if (task === undefined) throw new ImageGenError(`Image generation task ${args.task_id} was not found.`, 'task-not-found')
-        return taskResult(task)
+        return taskResult(task.status === 'completed' && !task.result ? await findAgentImageTask(runtime, task.id) : task)
       },
     })),
   ]
