@@ -87,4 +87,45 @@ try {
   assert.ok(page.document.querySelector('[data-edit-reference] img').src.endsWith(assets['text-a'].toString('base64')))
   assert.deepEqual(page.errors, [])
   console.log('PASS iteration DOM E2E: reload inputs, thread grouping, per-version branch, continue output, inherited parameters and exact parent submission')
+  page.dom.window.close()
+
+  // Start with a valid input and an output just over the reference limit.
+  // The old input must never be submitted by an unconfirmed Generate click.
+  const limit = 10 * 1024 * 1024
+  assets.edit = Buffer.alloc(limit + 1, 33)
+  const selection = JSON.stringify({ mode: 'edit', ids: { text: null, edit: 'edit' } })
+  page = await openPage(selection)
+  await page.expectImage('edit')
+  const input = () => page.document.querySelector('[data-edit-reference] img')
+  await page.waitFor(input, 'input restored before failed replacement')
+  await page.openResultMenu('edit')
+  await page.waitFor(() => page.document.querySelector('[role=alert]'), 'failed replacement is visible')
+  assert.ok(input().src.endsWith(assets['text-a'].toString('base64')))
+  assert.equal(page.document.querySelector('textarea').value, child.prompt)
+  const before = requests.length
+  const prompts = []
+  page.window.confirm = message => { prompts.push(message); return false }
+  page.click(page.button('开始生成'))
+  assert.equal(prompts.length, 1)
+  assert.match(prompts[0], /原有参考图/)
+  assert.equal(requests.length, before)
+  page.window.confirm = message => { prompts.push(message); return true }
+  page.click(page.button('开始生成'))
+  await page.waitFor(() => requests.length === before + 1, 'only the explicitly confirmed edit is submitted')
+  assert.equal(prompts.length, 2)
+  assert.ok(requests.at(-1).image.endsWith(assets['text-a'].toString('base64')))
+  assert.deepEqual(page.errors, [])
+  page.dom.window.close()
+
+  assets.edit = Buffer.alloc(limit, 33)
+  page = await openPage(selection)
+  await page.expectImage('edit')
+  await page.waitFor(input, 'old reference restored')
+  await page.openResultMenu('edit')
+  const exact = assets.edit.toString('base64')
+  await page.waitFor(() => input()?.src.endsWith(exact), 'exact-limit image replaces the old input')
+  assert.equal(page.document.querySelector('textarea').value, '')
+  assert.equal(page.document.querySelector('[role=alert]'), null)
+  assert.deepEqual(page.errors, [])
+  console.log('PASS iteration DOM E2E: exact-limit replacement and explicit consent after an oversized output')
 } finally { page?.dom.window.close(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)) }

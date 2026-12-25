@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { imageDimensions } from '../src/image-dimensions.ts'
 import { compareKey } from '../src/client/generation-settings.ts'
-import { newStudioRun, orderedStudioChoices, readStudioRuns, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, writeStudioRuns, STUDIO_STORAGE_KEY } from '../src/client/studio-state.ts'
+import { imageByteLength, newStudioRun, orderedStudioChoices, readStudioRuns, regenerationTargets, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, submitBatch, writeStudioRuns, STUDIO_STORAGE_KEY } from '../src/client/studio-state.ts'
 import { generateImage } from '../src/engine.ts'
 import { ImageGenerationRuntime, makeRoutes } from '../lib/index.js'
 import { Readable } from 'node:stream'
@@ -12,6 +12,56 @@ const image = `data:image/png;base64,${png}`
 const request = { mode: 'edit', model: 'gpt-image-2', prompt: 'change the background', size: '1:1', quality: '4k', n: 2, detail: '', image, images: [image], mask: image, channelId: 'one' }
 const task = { id: 'original', request, status: 'completed', result: { images: [{ b64: png, mime: 'image/png' }, { b64: png, mime: 'image/png' }] }, createdAt: 1 }
 const upstream = { apiUrl: 'https://example.test/v1', apiKey: 'test-key' }
+
+test('continue editing uses decoded bytes on both sides of the exact reference limit', () => {
+  const limit = 10 * 1024 * 1024
+  for (const bytes of [limit - 1, limit, limit + 1]) {
+    assert.equal(imageByteLength(Buffer.alloc(bytes).toString('base64')), bytes)
+  }
+})
+
+test('repeated product retries add one task per original position, not per version', () => {
+  const items = ['main-1', 'main-2', 'detail-1'].map(slotKey => ({ slotKey, id: slotKey, label: slotKey.split('-')[0] }))
+  for (let i = 0; i < 3; i++) {
+    const targets = regenerationTargets(items, 'main')
+    assert.deepEqual(targets.map(t => t.slotKey), ['main-1', 'main-2'])
+    assert.equal(targets[0], items[0])
+    items.unshift(...targets.map(t => ({ ...t, id: `${i}-${t.slotKey}` })))
+  }
+  assert.equal(items.length, 9)
+})
+
+test('partial submission retains accepted tasks in order without automatic retries', async () => {
+  const calls = []
+  const { accepted, rejected } = await submitBatch(['a', 'b', 'c'], async id => {
+    calls.push(id)
+    if (id === 'b') throw new Error('rejected')
+    return { ...task, id }
+  })
+  assert.deepEqual(calls, ['a', 'b', 'c'])
+  assert.deepEqual(accepted.map(t => t.id), ['a', 'c'])
+  assert.deepEqual(rejected.map(t => t.item), ['b'])
+})
+
+test('an explicit channel cannot switch to another provider on submission', async () => {
+  const channels = ['one', 'two'].map(id => ({ ...upstream, id, name: id, models: [{ alias: id, id }] }))
+  const resolveChannels = () => ({ channels, defaultChannelId: 'two' })
+  const submitted = []
+  const runtime = { queue: { submit: body => { submitted.push(body); return task } } }
+  const route = makeRoutes({ resolve: () => upstream, resolveChannels, settings: { describe: () => [] }, runtime }).find(r => r.path.endsWith('/tasks/submit'))
+  async function submit(channelId) {
+    const req = Readable.from([Buffer.from(JSON.stringify({ mode: 'text', model: 'two', channelId, prompt: 'example' }))])
+    Object.assign(req, { headers: { host: 'localhost', 'content-type': 'application/json' }, socket: { remoteAddress: '127.0.0.1' }, method: 'POST' })
+    let body
+    await route.handler(req, { writeHead() {}, end(text) { body = JSON.parse(text) } })
+    return body
+  }
+  assert.equal((await submit('deleted')).code, 'channel-not-found')
+  assert.equal((await submit('one')).code, 'image-model-not-configured')
+  assert.equal(submitted.length, 0)
+  assert.equal((await submit()).ok, true)
+  assert.equal(submitted[0].channelId, 'two')
+})
 
 test('one-card regeneration preserves both references, mask and settings without resubmitting siblings', () => {
   const next = { id: 'retry', request: studioRetryRequest(request), status: 'queued', createdAt: 2 }

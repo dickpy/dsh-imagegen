@@ -11,13 +11,13 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type DragEvent as ReactDragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { GenerationLoading } from './GenerationLoading'
 import { GenerationDurationBadge } from './GenerationDurationBadge.tsx'
-import { channelModelSupportsEdit, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
+import { channelModelSupportsEdit, EDIT_REFERENCE_MAX_BYTES, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
 import { pickImageMetadata } from '../image-metadata.ts'
 import { refNameForIndex, sanitizeRefName } from '../ref-name.ts'
 import { StudioResults, ImageResultMeta } from './StudioResults.tsx'
 import { ImageActionMenu, type ImageMenuAction, type ImageMenuGroup } from './ImageActionMenu.tsx'
 import { readHistorySelection, writeHistorySelection } from './history-selection.ts'
-import { newStudioRun, orderedStudioChoices, readStudioRuns, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, writeStudioRuns, type StudioRun, type StudioRuns, type StudioSlot } from './studio-state.ts'
+import { imageByteLength, newStudioRun, orderedStudioChoices, readStudioRuns, regenerationTargets, replaceStudioSlot, slotsForTask, studioRetryRequest, studioTaskIds, submitBatch, writeStudioRuns, type StudioRun, type StudioRuns, type StudioSlot } from './studio-state.ts'
 import { MaskEditor } from './MaskEditor.tsx'
 import { createPortal } from 'react-dom'
 import { ChartColumn, Check, ChevronLeft, ChevronRight, ChevronsLeft, Folder, FolderPlus, ImagePlus, Inbox, LayoutGrid, Maximize2, MessageSquare, MoreHorizontal, Pencil, Plus, SlidersHorizontal, Sparkles, Paintbrush, SquarePlus, Trash2, X } from 'lucide-react'
@@ -1243,6 +1243,8 @@ export function ImageGenPanel(props: {
    *  completes, the remaining slots are resubmitted with it as their shared
    *  reference so every image in the set shows the same product. */
   const [ecommerceAnchor, setEcommerceAnchor] = useState<{ projectId: string; mainTaskIds: string[]; remaining: GenerateRequest[] } | null>(null)
+  const anchorRef = useRef(ecommerceAnchor)
+  anchorRef.current = ecommerceAnchor
   const [ecommerceRefOpen, setEcommerceRefOpen] = useState(false)
   const [configCollapsed, setConfigCollapsed] = useState(readConfigCollapsed)
   const [configResizing, setConfigResizing] = useState(false)
@@ -1295,24 +1297,42 @@ export function ImageGenPanel(props: {
 
   useEffect(() => () => { delete document.documentElement.dataset.dshImagegenChatCollapsed }, [])
 
+  const submitGroup = async <T extends GenerateRequest | EcommerceResultItem>(items: T[], submit: (item: T) => Promise<GenerationTask>): Promise<GenerationTask[]> => {
+    const { accepted, rejected } = await submitBatch(items, submit)
+    if (rejected.length > 0) {
+      const errors = rejected.map(({ item, reason }) => {
+        const label = 'source' in item ? item.label : item.slotKey || [item.channelId, item.model].filter(Boolean).join('/')
+        return `${label}: ${errorMessage(reason)}`
+      }).join('; ')
+      setError(items.length === 1 ? errorMessage(rejected[0]!.reason) : tt('tasks.submitPartial', { accepted: accepted.length, total: items.length, errors }))
+    }
+    if (accepted.length > 0) {
+      const ids = new Set(accepted.map(task => task.id))
+      for (const id of ids) submittedTaskIdsRef.current.add(id)
+      // A quick sibling may already have completed during a slower submission.
+      setTasks(previous => [...accepted.filter(task => !previous.some(old => old.id === task.id)), ...previous])
+    }
+    return accepted
+  }
+
   // Main-image anchor chain: when the main image task of a product set
   // completes, resubmit the remaining slots with the generated main image as
   // their shared reference. Cleared up front so a re-render cannot double-
   // submit; failures surface as a canvas error.
   useEffect(() => {
-    if (ecommerceAnchor === null) return
+    if (ecommerceAnchor === null || anchorRef.current !== ecommerceAnchor) return
     const anchor = ecommerceAnchor
     const mains = tasks.filter(task => anchor.mainTaskIds.includes(task.id))
     if (mains.length === 0) return
-    if (mains.every(task => task.status === 'failed' || task.status === 'cancelled')) {
-      setEcommerceAnchor(null)
-      setError(tt('ecommerce.anchorFailed'))
+    const image = mains.flatMap(task => task.result?.images ?? []).find(image => imageByteLength(image.b64) <= EDIT_REFERENCE_MAX_BYTES)
+    if (!image && (mains.length < anchor.mainTaskIds.length || mains.some(task => task.status === 'running' || task.status === 'queued'))) return
+    anchorRef.current = null
+    setEcommerceAnchor(null)
+    if (!image) {
+      setError(tt(mains.some(task => task.result?.images.length) ? 'ecommerce.anchorTooLarge' : 'ecommerce.anchorFailed'))
       return
     }
-    const done = mains.find(task => task.status === 'completed' && task.result !== undefined && task.result.images.length > 0)
-    if (done === undefined) return
-    setEcommerceAnchor(null)
-    const dataUrl = srcOf(done.result!.images[0]!)
+    const dataUrl = srcOf(image)
     const requests = anchor.remaining.map(request => ({
       ...request,
       mode: 'edit' as const,
@@ -1320,12 +1340,8 @@ export function ImageGenPanel(props: {
       refName: 'set-main-anchor',
       prompt: withAnchorNote(request.prompt),
     }))
-    void Promise.all(requests.map(request => api.taskSubmit(request)))
-      .then(submitted => {
-        for (const task of submitted) submittedTaskIdsRef.current.add(task.id)
-        setTasks(previous => [...submitted, ...previous])
-      })
-      .catch(caught => { setError(errorMessage(caught)) })
+    setEcommerceGenerating(true)
+    void submitGroup(requests, request => api.taskSubmit(request)).finally(() => setEcommerceGenerating(false))
   }, [api, tasks, ecommerceAnchor])
 
 
@@ -1486,19 +1502,13 @@ export function ImageGenPanel(props: {
       }]
     })
   }, [historyGroups, historyQuery, historyModelFilter, historyRatioFilter])
-  const historyPartitions = useMemo(() => {
-    const unfiled: HistoryEntry[] = []
-    for (const group of filteredHistory) {
-      for (const entry of group.entries) {
-        const categoryId = entry.categoryId
-        if (categoryId === undefined || !historyKnownCategoryIds.has(categoryId)) {
-          unfiled.push(entry)
-        }
-      }
-    }
-    return { unfiled: groupHistoryEntries(unfiled) }
+  // Keep the canonical key and full membership even when a filter hides the parent.
+  const unfiledGroups = useMemo(() => {
+    return filteredHistory.flatMap(group => {
+      const entries = group.entries.filter(entry => entry.categoryId === undefined || !historyKnownCategoryIds.has(entry.categoryId))
+      return entries.length === 0 ? [] : [{ ...group, entries }]
+    })
   }, [filteredHistory, historyKnownCategoryIds])
-  const unfiledGroups = historyPartitions.unfiled
   const folderSourceGroups = useMemo(() => {
     const groupsByCategory = new Map<string, HistoryGroup[]>()
     for (const group of filteredHistory) {
@@ -1684,12 +1694,15 @@ export function ImageGenPanel(props: {
           // The host's poll feed is bounded. Restore current cards by id even
           // when a busy host has pushed them outside the newest 100 summaries.
           const feedIds = new Set(summaries.map(task => task.id))
-          const retained = await Promise.all([...studioTaskIds(studioRunsRef.current)].filter(id => !feedIds.has(id)).map(async id => {
+          const watched = studioTaskIds(studioRunsRef.current)
+          for (const id of anchorRef.current?.mainTaskIds ?? []) watched.add(id)
+          const retained = await Promise.all([...watched].filter(id => !feedIds.has(id)).map(async id => {
             const held = previousById.get(id)
             if (held?.result !== undefined || lostStudioTaskIdsRef.current.has(id)) return held
             try { return await api.taskGet(id) } catch (caught) {
               if (!(caught instanceof ImageGenApiError) || caught.code !== 'not-found') return held
               lostStudioTaskIdsRef.current.add(id)
+              if (held && anchorRef.current?.mainTaskIds.includes(id)) return { ...held, status: 'failed' as const, error: tt('ecommerce.anchorFailed') }
               for (const run of Object.values(studioRunsRef.current)) {
                 const slot = run?.slots.find(slot => slot.taskId === id)
                 if (run !== null && slot !== undefined) return { id, request: { mode: run.mode, prompt: run.prompt, model: slot.model, channelId: slot.channelId, size: 'auto', quality: 'auto', detail: '', n: 1 }, status: 'failed' as const, createdAt: 0, error: held?.error ?? tt('canvas.taskLost') }
@@ -1713,7 +1726,7 @@ export function ImageGenPanel(props: {
               && previous?.result === undefined
               && (submittedTaskIdsRef.current.has(summary.id)
                 || observedTaskIdsRef.current.has(summary.id)
-                || studioTaskIds(studioRunsRef.current).has(summary.id)
+                || watched.has(summary.id)
                 || summary.createdAt >= taskPollStartedAtRef.current)
           })
           const fetched = await Promise.all(needsHydration.map(async summary => {
@@ -2041,6 +2054,7 @@ export function ImageGenPanel(props: {
         setError(tt('edit.modelLimit', { count: referenceLimit }))
         return
       }
+      if (tab === 'edit' && !editReferences.confirmSubmission()) return
       const comparisonId = newComparisonId()
       if (targetCategory === undefined && historyCategoryFilter !== null) selectHistoryOverview(null)
       const comparisonFields = { comparisonId, comparisonModels: targetChoices.map(choice => choice.model) }
@@ -2048,15 +2062,14 @@ export function ImageGenPanel(props: {
       pendingHistoryRestores.current.delete(baseRequest.mode)
       setHistoryIdForMode(baseRequest.mode, null)
       setGalleryIds(previous => ({ ...previous, [baseRequest.mode]: null }))
-      const submitted = await Promise.all(targetChoices.map(choice => api.taskSubmit({
+      const submitted = await submitGroup(targetChoices.map(choice => ({
         ...baseRequest,
         model: choice.model,
         ...choice.channelId === '' ? {} : { channelId: choice.channelId },
         ...comparisonFields,
-      })))
-      for (const task of submitted) submittedTaskIdsRef.current.add(task.id)
+      })), request => api.taskSubmit(request))
+      if (submitted.length === 0) return
       if (targetCategory !== undefined) setCategoryExpansion(previous => new Map(previous).set(targetCategory, true))
-      setTasks(previous => [...submitted, ...previous.filter(item => !submitted.some(task => task.id === item.id))])
       if (viewRequestId === historyViewRequestRef.current) {
         goToHistoryPage(1)
         setComparison(null)
@@ -2145,9 +2158,8 @@ export function ImageGenPanel(props: {
       : []
     setEcommerceGenerating(true); setSubmitting(true); setError(null); setEcommerceProjectId(projectId); setEcommerceRestored(null); setEcommerceAnchor(null)
     try {
-      const submitted = await Promise.all(requests.map(request => api.taskSubmit(request)))
-      for (const task of submitted) submittedTaskIdsRef.current.add(task.id)
-      setTasks(previous => [...submitted, ...previous])
+      const submitted = await submitGroup(requests, request => api.taskSubmit(request))
+      if (submitted.length === 0) return
       setEcommercePreview(false)
       if (anchorChain) setEcommerceAnchor({ projectId, mainTaskIds: submitted.map(task => task.id), remaining })
     } catch (caught) { setError(errorMessage(caught)) } finally { setSubmitting(false); setEcommerceGenerating(false) }
@@ -2167,17 +2179,15 @@ export function ImageGenPanel(props: {
 
   /** Re-run every image of one slot with its original request. */
   const regenerateEcommerceSlot = async (label: string): Promise<void> => {
-    if (ecommerceGenerating) return
-    const group = ecommerceMergedItems.filter(item => item.label === label)
-    if (group.length === 0) return
+    if (ecommerceGenerating || ecommerceAnchor !== null) return
+    const group = regenerationTargets(ecommerceMergedItems, label)
+    if (group.length === 0 || group.some(item => item.status === 'queued' || item.status === 'running')) return
     setEcommerceGenerating(true)
     setError(null)
     try {
-      const submitted = await Promise.all(group.map(item => item.taskId === undefined
+      await submitGroup(group, item => item.taskId === undefined
         ? api.taskSubmit({ ...item.source })
-        : api.taskRetry(item.taskId)))
-      for (const task of submitted) submittedTaskIdsRef.current.add(task.id)
-      setTasks(previous => [...submitted, ...previous])
+        : api.taskRetry(item.taskId))
     } catch (caught) {
       setError(errorMessage(caught))
     } finally {
@@ -2446,7 +2456,7 @@ export function ImageGenPanel(props: {
       if (requestId !== historyViewRequestRef.current) return
       if (entry.mode === 'edit') {
         editReferences.restore(restoredRefs.map((image, index) => ({
-          dataUrl: srcOf(image), name: refNameForIndex(entry.refName, index), bytes: Math.floor(image.b64.length * 3 / 4),
+          dataUrl: srcOf(image), name: refNameForIndex(entry.refName, index), bytes: imageByteLength(image.b64),
           ...(index === 0 ? { parentId: entry.parentId, parentImageIndex: entry.parentImageIndex } : {}),
         })))
         if (restoredRefs.length === 0) setModeErrors(previous => ({ ...previous, edit: tt('iteration.missing') }))
@@ -2460,6 +2470,9 @@ export function ImageGenPanel(props: {
   }
 
   const continueEditing = (image: GeneratedImage, source?: GenerateRequest | HistoryEntry): void => {
+    // Validate before changing boards or overwriting the current prompt/preview.
+    if (!editReferences.replace({ dataUrl: srcOf(image), name: 'iteration.png', bytes: imageByteLength(image.b64),
+      parentId: image.historyId, parentImageIndex: image.historyImageIndex ?? 0 })) return
     const entry = image.historyId ? history.find(item => item.id === image.historyId) : undefined
     const settings = entry ?? source
     if (settings) applyHistorySettings({ key: settings.model, kind: 'single', entries: [settings as HistoryEntry], models: [settings.model] })
@@ -2469,8 +2482,7 @@ export function ImageGenPanel(props: {
     setGalleryIds(previous => ({ ...previous, edit: null }))
     setStudioRuns(previous => ({ ...previous, edit: null }))
     setImagesForMode('edit', [image])
-    editReferences.replace({ dataUrl: srcOf(image), name: 'iteration.png', bytes: Math.floor(image.b64.length * 3 / 4),
-      parentId: image.historyId, parentImageIndex: image.historyImageIndex ?? 0 })
+    setModeErrors(previous => ({ ...previous, edit: null }))
     setCompareEnabled(false)
     setPrompt('')
     openTab('edit')
@@ -2732,8 +2744,21 @@ export function ImageGenPanel(props: {
 
   /** Remove every persisted row belonging to one or more history folders. */
   const deleteHistoryGroups = async (groups: HistoryGroup[], confirmMessage: string): Promise<void> => {
-    if (groups.length === 0 || !window.confirm(confirmMessage)) return
+    if (groups.length === 0) return
     const ids = new Set(groups.flatMap(group => allGroupEntries(group).map(entry => entry.id)))
+    // Never widen a filtered action to include a hidden version. Bulk selection
+    // may also span pages or folders that have since been collapsed.
+    const visibleIds = new Set(visibleHistoryGroups.flatMap(group => group.entries.map(entry => entry.id)))
+    const hidden = [...ids].filter(id => !visibleIds.has(id)).length
+    if (hidden > 0) {
+      window.alert(tt('history.deleteHidden', { hidden }))
+      return
+    }
+    const affected = history.filter(entry => ids.has(entry.id))
+    const scope = tt('history.deleteScope', {
+      count: affected.length, images: affected.reduce((n, entry) => n + entry.images.length, 0),
+    })
+    if (!window.confirm(`${confirmMessage}\n${scope}`)) return
     setHistory(previous => previous.filter(entry => !ids.has(entry.id)))
     if (Object.values(historyIds).some(id => id !== null && ids.has(id))) {
       historyViewRequestRef.current += 1
@@ -3150,7 +3175,7 @@ export function ImageGenPanel(props: {
   const generateDisabled = submitting || modeModels.length === 0 || promptOverLimit || (tab === 'edit' && (editReferences.reading || referencePolicyWarning !== null))
   const ecommerceSlots = ecommerce.slots.filter(slot => slot.enabled && slot.count > 0)
   const ecommerceTotal = ecommerceSlots.reduce((total, slot) => total + slot.count, 0)
-  const ecommerceGenerateDisabled = submitting || ecommerceGenerating || ecommerceSlots.length === 0 || ecommerce.productName.trim() === '' || (ecommerce.language === 'custom' && effectiveEcommerceLanguage(ecommerce) === '')
+  const ecommerceGenerateDisabled = submitting || ecommerceGenerating || ecommerceAnchor !== null || ecommerceSlots.length === 0 || ecommerce.productName.trim() === '' || (ecommerce.language === 'custom' && effectiveEcommerceLanguage(ecommerce) === '')
   const ecommerceFileInput = useRef<HTMLInputElement>(null)
   /** Which group (主图/风格) the shared file input uploads into. */
   const ecommerceUploadRoleRef = useRef<'product' | 'style'>('product')
@@ -3192,7 +3217,7 @@ export function ImageGenPanel(props: {
       <header>
         <strong>{group.label}</strong>
         <span>{group.items.filter(item => item.status === 'completed').length}/{group.items.length}</span>
-        <button type="button" className={css.galleryBulkButton} disabled={ecommerceGenerating} onClick={() => { void regenerateEcommerceSlot(group.label) }}>{tt('ecommerce.results.regenerate')}</button>
+        <button type="button" className={css.galleryBulkButton} disabled={ecommerceGenerating || ecommerceAnchor !== null || group.items.some(item => item.status === 'queued' || item.status === 'running')} onClick={() => { void regenerateEcommerceSlot(group.label) }}>{tt('ecommerce.results.regenerate')}</button>
       </header>
       <div className={css.ecommerceGroupGrid}>
         {group.items.map(item => (
@@ -3282,13 +3307,13 @@ export function ImageGenPanel(props: {
 
   const addPreviewToEdit = (): void => {
     if (previewImage === null || preview === null) return
-    openTab('edit')
-    setError(null)
-    editReferences.replace({
+    if (!editReferences.replace({
       dataUrl: srcOf(previewImage),
-      bytes: Math.floor(previewImage.b64.length * 3 / 4) - (previewImage.b64.endsWith('==') ? 2 : previewImage.b64.endsWith('=') ? 1 : 0),
+      bytes: imageByteLength(previewImage.b64),
       name: `dsh-image-${preview.index + 1}.${extensionOf(previewImage.mime)}`,
-    })
+    })) { closePreview(); return }
+    openTab('edit')
+    setModeErrors(previous => ({ ...previous, edit: null }))
     if (prompt.trim() === '' && previewImage.revisedPrompt !== undefined) setPrompt(previewImage.revisedPrompt)
     closePreview()
   }

@@ -684,6 +684,11 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       return { ok: false, code: 'no-channels', message: '尚未配置任何渠道：请先打开「设置 → 生图配置」添加渠道并填写 API 地址与密钥' }
     }
     const explicit = view.channels.find(candidate => candidate.id === request.channelId)
+    // Legacy flat hosts synthesize one channel. On a channel-aware host an
+    // explicit choice must never be silently redirected to a different vendor.
+    if (deps.resolveChannels && request.channelId && !explicit) {
+      return { ok: false, code: 'channel-not-found', message: '所选生图渠道已不存在，请重新选择渠道和模型' }
+    }
     const defaults = view.channels.find(candidate => candidate.id === view.defaultChannelId) ?? view.channels[0]
     const target = explicit ?? defaults
     const asked = request.model.trim()
@@ -696,6 +701,9 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       return { ok: true, request: { ...request, model: alias, upstream: mapping.id, channelId: target!.id, channel: target!.name } }
     }
     const hosting = view.channels.filter(channel => channel.models.some(model => model.alias === asked))
+    if (explicit && !hosting.includes(explicit)) {
+      return { ok: false, code: 'image-model-not-configured', message: `渠道「${explicit.name}」未配置模型「${asked}」，请重新选择模型` }
+    }
     if (hosting.length === 0) {
       const available = [...new Set(view.channels.flatMap(channel => channel.models.map(model => model.alias)))]
       return { ok: false, code: 'image-model-not-configured', message: `模型「${asked}」未在任一渠道配置；可用模型：${available.join('、') || '（无）'}` }
@@ -1141,9 +1149,13 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       handler: async (req, res) => {
         if (!guard(req, res, 'POST')) return
         const body = await readJsonBody(req)
-        const task = typeof body?.id === 'string' ? runtime.queue.get(body.id) : undefined
-        if (task === undefined) { writeJson(res, 200, { ok: false, code: 'not-found', message: 'task not found' }); return }
-        writeJson(res, 200, { ok: true, task })
+        try {
+          const task = typeof body?.id === 'string' ? await runtime.queue.getFull(body.id) : undefined
+          if (task === undefined) { writeJson(res, 200, { ok: false, code: 'not-found', message: 'task not found' }); return }
+          writeJson(res, 200, { ok: true, task })
+        } catch (error) {
+          writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
+        }
       },
     },
     {
@@ -1161,9 +1173,13 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       handler: async (req, res) => {
         if (!guard(req, res, 'POST')) return
         const body = await readJsonBody(req)
-        const task = typeof body?.id === 'string' ? runtime.queue.retry(body.id) : undefined
-        if (task === undefined) { writeJson(res, 200, { ok: false, code: 'not-found', message: 'task not found' }); return }
-        writeJson(res, 200, { ok: true, task })
+        try {
+          const task = typeof body?.id === 'string' ? await runtime.queue.retryFull(body.id) : undefined
+          if (task === undefined) { writeJson(res, 200, { ok: false, code: 'not-found', message: 'task not found' }); return }
+          writeJson(res, 200, { ok: true, task })
+        } catch (error) {
+          writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
+        }
       },
     },
     // ----------------------------------------------- update check
@@ -1407,7 +1423,9 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           : []
         if (ids.length > 0) {
           try {
-            writeJson(res, 200, { ok: true, entries: await history.removeMany(ids) })
+            const entries = await history.removeMany(ids)
+            runtime.queue.forgetHistory(ids)
+            writeJson(res, 200, { ok: true, entries })
           } catch (error) {
             writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
           }
@@ -1419,7 +1437,9 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           return
         }
         try {
-          writeJson(res, 200, { ok: true, entries: await history.remove(id) })
+          const entries = await history.remove(id)
+          runtime.queue.forgetHistory([id])
+          writeJson(res, 200, { ok: true, entries })
         } catch (error) {
           writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
         }
@@ -1432,7 +1452,9 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
       handler: async (req, res) => {
         if (!guard(req, res, 'POST')) return
         try {
-          writeJson(res, 200, { ok: true, entries: await history.clear() })
+          const entries = await history.clear()
+          runtime.queue.forgetHistory()
+          writeJson(res, 200, { ok: true, entries })
         } catch (error) {
           writeJson(res, 200, { ok: false, code: 'history-failed', message: messageOf(error) })
         }

@@ -13,7 +13,7 @@ import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, MAX_EDIT_REFERENC
 import { randomUUID } from 'node:crypto'
 import { pickImageMetadata } from './image-metadata.ts'
 import path from 'node:path'
-import { HISTORY_API, HISTORY_CATEGORY_MAX_DEPTH, type GenerateMode, type HistoryCategory, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
+import { HISTORY_API, HISTORY_CATEGORY_MAX_DEPTH, type GeneratedImage, type GenerateMode, type HistoryCategory, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
 import { sanitizeRefName } from './ref-name.ts'
 import { clearThumbnails, readThumbnail, removeThumbnail, thumbnailFileOf, writeThumbnail } from './image-thumbnails.ts'
 import { notifyImageSaved } from './storage-sync.ts'
@@ -609,15 +609,43 @@ export async function clearHistory(): Promise<HistoryEntry[]> {
   })
 }
 
+/** Read one saved task, never scanning orphan files or writing a new entry. */
+export async function readHistoryTask(id: string): Promise<{ images: GeneratedImage[]; refs: string[] } | undefined> {
+  const root = imageDataRoot()
+  const entry = (await readIndex(root)).find(item => item.id === id)
+  if (!entry) return undefined
+  const images: GeneratedImage[] = []
+  const refs: string[] = []
+  for (const [historyImageIndex, image] of entry.images.entries()) {
+    const stored = await readImageAt(root, image.file)
+    if (!stored) return undefined
+    images.push({
+      ...pickImageMetadata(image), historyId: id, historyImageIndex,
+      mime: image.mime, b64: stored.data.toString('base64'),
+      ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
+      ...image.durationMs === undefined ? {} : { durationMs: image.durationMs },
+    })
+  }
+  for (const ref of entry.refs ?? []) {
+    const stored = await readImageAt(root, `refs/${ref.file}`)
+    if (!stored) return undefined
+    refs.push(`data:${ref.mime};base64,${stored.data.toString('base64')}`)
+  }
+  return { images, refs }
+}
+
 /** Read one stored image file by its (validated) file name. */
 export async function readHistoryImage(file: string): Promise<{ data: Buffer; mime: string } | undefined> {
+  return readImageAt(imageDataRoot(), file)
+}
+
+async function readImageAt(root: string, file: string): Promise<{ data: Buffer; mime: string } | undefined> {
   const reference = file.startsWith('refs/')
   if (reference) file = file.slice('refs/'.length)
   // Only accept <id>-<index>.<png|jpg|jpeg|webp|gif> — the exact names this
   // store writes — so the route can never escape the images directory.
   if (!/^[a-zA-Z0-9][a-zA-Z0-9-]*-[0-9]+\.(png|jpg|jpeg|webp|gif)$/.test(file)) return undefined
   try {
-    const root = imageDataRoot()
     const data = await fs.readFile(path.join(reference ? refsDir(root) : imagesDir(root), file))
     return { data, mime: mimeOfFile(file) }
   } catch {
