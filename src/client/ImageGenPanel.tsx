@@ -13,6 +13,7 @@ import { GenerationLoading } from './GenerationLoading'
 import { GenerationDurationBadge } from './GenerationDurationBadge.tsx'
 import { channelModelSupportsEdit, upstreamEditReferenceLimit } from '../edit-reference-policy.ts'
 import { pickImageMetadata } from '../image-metadata.ts'
+import { refNameForIndex, sanitizeRefName } from '../ref-name.ts'
 import { StudioResults, ImageResultMeta } from './StudioResults.tsx'
 import { ImageActionMenu, type ImageMenuAction, type ImageMenuGroup } from './ImageActionMenu.tsx'
 import { readHistorySelection, writeHistorySelection } from './history-selection.ts'
@@ -27,7 +28,7 @@ import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionSelection } from './session-selection.ts'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ImageGenApi } from './api.ts'
-import { ImageGenApiError } from './api.ts'
+import { ImageGenApiError, TASK_ACTIVITY_EVENT } from './api.ts'
 import { errorMessage, tt } from './helpers.ts'
 import { sidebarModeOf } from './sidebar-mode.ts'
 import { renderMarkdown } from './markdown.tsx'
@@ -365,6 +366,80 @@ async function historyImagesToGenerated(refs: HistoryImageRef[]): Promise<Genera
       ...pickImageMetadata(ref),
     }
   }))
+}
+
+/**
+ * Generate a small JPEG thumbnail from a persisted original once, then cache
+ * it on the host. List views never have to keep decoded 8K originals in
+ * browser memory after the first visit.
+ */
+const thumbnailInflight = new Map<string, Promise<string | undefined>>()
+
+async function makeCachedThumb(api: ImageGenApi, kind: 'history' | 'gallery', ref: HistoryImageRef): Promise<string | undefined> {
+  if (ref.thumbUrl === undefined) return undefined
+  const file = ref.url.split('/').pop() ?? ''
+  const key = `${kind}:${file}`
+  const pending = thumbnailInflight.get(key)
+  if (pending !== undefined) return pending
+  const task = (async () => {
+    const probe = document.createElement('canvas')
+    if (probe.getContext('2d') === null) return undefined
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const image = new Image()
+        image.onload = () => {
+          const width0 = image.naturalWidth || 1
+          const height0 = image.naturalHeight || 1
+          const scale = Math.min(1, 256 / Math.max(width0, height0))
+          const canvas = document.createElement('canvas')
+          canvas.width = Math.max(1, Math.round(width0 * scale))
+          canvas.height = Math.max(1, Math.round(height0 * scale))
+          const context = canvas.getContext('2d')
+          if (context === null) { reject(new Error('canvas unavailable')); return }
+          context.drawImage(image, 0, 0, canvas.width, canvas.height)
+          const encoded = canvas.toDataURL('image/jpeg', 0.72)
+          if (!encoded.startsWith('data:image/jpeg;base64,')) { reject(new Error('thumbnail encoding failed')); return }
+          resolve(encoded)
+        }
+        image.onerror = () => reject(new Error('image decode failed'))
+        image.src = ref.url
+      })
+      const saved = await api.saveThumbnail(kind, file, dataUrl)
+      return saved === undefined ? undefined : `${saved}?v=${Date.now()}`
+    } catch {
+      return undefined
+    }
+  })()
+  thumbnailInflight.set(key, task)
+  try { return await task } finally { thumbnailInflight.delete(key) }
+}
+
+/** List thumbnail that reads the cached JPEG and backfills it on a cold cache. */
+function CachedThumb(props: {
+  api: ImageGenApi
+  kind: 'history' | 'gallery'
+  imageRef: HistoryImageRef
+  className?: string
+  alt: string
+  width?: number
+  height?: number
+}): React.JSX.Element {
+  const preferred = props.imageRef.thumbUrl ?? props.imageRef.url
+  const [src, setSrc] = useState(preferred)
+  useEffect(() => { setSrc(preferred) }, [preferred])
+  return <img
+    className={props.className}
+    src={src}
+    alt={props.alt}
+    width={props.width}
+    height={props.height}
+    loading="lazy"
+    decoding="async"
+    onError={() => {
+      if (src === props.imageRef.url || props.imageRef.thumbUrl === undefined) return
+      void makeCachedThumb(props.api, props.kind, props.imageRef).then(url => { setSrc(url ?? props.imageRef.url) })
+    }}
+  />
 }
 
 /** Compact, locale-independent timestamp for history entries. */
@@ -1574,12 +1649,26 @@ export function ImageGenPanel(props: {
     return () => document.removeEventListener(CHAT_IMAGE_EVENT, onChatImages)
   }, [currentSessionId])
 
+  // Poll only while this studio owns the column and the tab is visible; idle
+  // panels keep their state without a 1.5 s host request loop in the background.
   useEffect(() => {
+    if (!active) return
+    const POLL_ACTIVE_MS = 1500
+    const POLL_IDLE_MS = 15_000
     let disposed = false
     let refreshing = false
+    let timer = 0
+    let nextDelay = POLL_IDLE_MS
+    const visible = (): boolean => typeof document === 'undefined' || (document.visibilityState ?? 'visible') !== 'hidden'
+    const schedule = (delay: number): void => {
+      window.clearTimeout(timer)
+      if (disposed || !visible()) return
+      timer = window.setTimeout(refresh, delay)
+    }
     const refresh = (): void => {
-      if (refreshing) return
+      if (refreshing || disposed || !visible()) return
       refreshing = true
+      nextDelay = POLL_IDLE_MS
       void (async () => {
         try {
           const summaries = await api.taskList()
@@ -1654,6 +1743,9 @@ export function ImageGenPanel(props: {
             && task.result !== undefined
             && !previousTasks.some(old => old.id === task.id && old.status === 'completed'))
           tasksRef.current = next
+          // Fast polling only while work is in flight; otherwise back off so an
+          // idle studio does not hit the host every 1.5 seconds.
+          if (pending.size > 0 || next.some(task => task.status === 'queued' || task.status === 'running')) nextDelay = POLL_ACTIVE_MS
           // Results belong to their recorded board/canvas. Background tasks must
           // never replace the result of whichever mode happens to be visible.
           setTasks(next)
@@ -1682,13 +1774,29 @@ export function ImageGenPanel(props: {
           // A transient host error must not stop the polling loop.
         } finally {
           refreshing = false
+          schedule(nextDelay)
         }
       })()
     }
+    const onVisibility = (): void => {
+      window.clearTimeout(timer)
+      if (document.visibilityState === 'visible') refresh()
+    }
+    const onTaskActivity = (): void => {
+      // A submit/retry/cancel from this client must not wait for the idle backoff.
+      window.clearTimeout(timer)
+      refresh()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    document.addEventListener(TASK_ACTIVITY_EVENT, onTaskActivity)
     refresh()
-    const timer = window.setInterval(refresh, 1500)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [api, comparison])
+    return () => {
+      disposed = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      document.removeEventListener(TASK_ACTIVITY_EVENT, onTaskActivity)
+    }
+  }, [api, comparison, active])
 
   // Release checks are host-mediated and intentionally best-effort: a GitHub
   // outage must never make the image-generation studio unavailable. The host
@@ -1889,6 +1997,7 @@ export function ImageGenPanel(props: {
     }
     const targetCategory = selectedHistoryCategory !== null && selectedHistoryCategory !== HISTORY_UNCATEGORIZED && historyKnownCategoryIds.has(selectedHistoryCategory)
       ? selectedHistoryCategory : undefined
+    const refName = sanitizeRefName(editReferences.images.map(image => image.name).join('、'))
     const baseRequest: Omit<GenerateRequest, 'model' | 'channelId'> = {
       mode: tab === 'edit' ? 'edit' : 'text',
       ...targetCategory === undefined ? {} : { categoryId: targetCategory },
@@ -1903,7 +2012,7 @@ export function ImageGenPanel(props: {
         parentId: editReferences.images[0]!.parentId,
         parentImageIndex: editReferences.images[0]!.parentImageIndex,
         ...(editReferences.images.length > 1 ? { images: editReferences.images.slice(1).map(image => image.dataUrl) } : {}),
-        refName: editReferences.images.map(image => image.name).join('、'),
+        ...refName === undefined ? {} : { refName },
       } : {}),
     }
     setError(null)
@@ -2329,7 +2438,7 @@ export function ImageGenPanel(props: {
       if (requestId !== historyViewRequestRef.current) return
       if (entry.mode === 'edit') {
         editReferences.restore(restoredRefs.map((image, index) => ({
-          dataUrl: srcOf(image), name: `${entry.refName || 'reference'}-${index + 1}`, bytes: Math.floor(image.b64.length * 3 / 4),
+          dataUrl: srcOf(image), name: refNameForIndex(entry.refName, index), bytes: Math.floor(image.b64.length * 3 / 4),
           ...(index === 0 ? { parentId: entry.parentId, parentImageIndex: entry.parentImageIndex } : {}),
         })))
         if (restoredRefs.length === 0) setModeErrors(previous => ({ ...previous, edit: tt('iteration.missing') }))
@@ -2713,6 +2822,7 @@ export function ImageGenPanel(props: {
       if (placement !== undefined) throw new Error(tt('gallery.folderBusy'))
       return
     }
+    const sourceRefName = sanitizeRefName(editReferences.images.map(image => image.name).join('、'))
     const source: Pick<GenerateRequest, 'mode' | 'model' | 'prompt' | 'size' | 'quality' | 'detail' | 'refName' | 'channelId' | 'channel'> = entry ?? viewingEntry ?? {
       mode: tab === 'edit' ? 'edit' as GenerateMode : 'text' as GenerateMode,
       model,
@@ -2720,7 +2830,7 @@ export function ImageGenPanel(props: {
       size,
       quality: activeQuality,
       detail,
-      ...editReferences.images.length > 0 ? { refName: editReferences.images.map(image => image.name).join('、') } : {},
+      ...sourceRefName === undefined ? {} : { refName: sourceRefName },
     }
     setGalleryAdding(true)
     try {
@@ -3273,7 +3383,7 @@ export function ImageGenPanel(props: {
           aria-keyshortcuts="F2"
         >
           {entry.images.length > 0 ? (
-            <img className={css.historyThumb} src={entry.images[0]!.url} alt="" width={62} height={62} loading="lazy" decoding="async" />
+            <CachedThumb api={api} kind="history" imageRef={entry.images[0]!} className={css.historyThumb} alt="" width={62} height={62} />
           ) : (
             <span className={css.historyThumbPlaceholder} />
           )}
@@ -4384,7 +4494,7 @@ export function ImageGenPanel(props: {
                           <input type="checkbox" checked={selectedGalleryIds.has(entry.id)} onChange={() => { setGallerySelecting(true); toggleGallerySelection(entry.id) }} />
                         </label>
                         <button type="button" className={css.galleryImageButton} data-selecting={gallerySelecting ? '' : undefined} onClick={() => { if (gallerySelecting) toggleGallerySelection(entry.id); else void viewGalleryEntry(entry) }} title={gallerySelecting ? tt('gallery.select') : tt('preview.open')}>
-                          <img className={css.galleryImage} src={image.url} alt={entry.prompt} loading="lazy" decoding="async" />
+                          <CachedThumb api={api} kind="gallery" imageRef={image} className={css.galleryImage} alt={entry.prompt} />
                           <GenerationDurationBadge durationMs={image.durationMs} />
                           <span className={css.galleryBadge}>{entry.mode === 'edit' ? tt('mode.edit') : tt('mode.text')}</span>
                         </button>

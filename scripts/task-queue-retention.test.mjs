@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { GenerationTaskQueue, RETAINED_TERMINAL_TASKS } from '../src/task-queue.ts'
+import { sanitizeRefName } from '../src/ref-name.ts'
 
 const ok = { images: [{ b64: 'x', mime: 'image/png' }] }
 const requestOf = prompt => ({ mode: 'text', model: 'm', prompt, size: '', quality: '', detail: '', n: 1 })
@@ -74,4 +75,25 @@ test('a dropped terminal task can no longer be retried by id', async () => {
   assert.equal(queue.retry(ids[0]), undefined, 'the oldest task is gone')
   assert.notEqual(queue.retry(ids[total - 1]), undefined, 'the newest task still retries')
   await waitFor(() => queue.list().filter(task => task.status === 'completed').length === RETAINED_TERMINAL_TASKS)
+})
+
+test('terminal results are evicted by decoded byte budget and summaries drop refName', async () => {
+  // 24 KiB of decoded bytes per result and a 60 KiB budget: at most two
+  // terminal results can stay resident even though the count cap is 50.
+  const big = { images: [{ b64: 'x'.repeat(32 * 1024), mime: 'image/png' }] }
+  // Concurrency 1 makes completion order deterministic: newest submission is
+  // always the newest finished result.
+  const queue = new GenerationTaskQueue(async () => big, 1, 60 * 1024)
+  const ids = []
+  for (let index = 0; index < 6; index++) {
+    ids.push(queue.submit({ ...requestOf(String(index)), refName: `${'a.png、'.repeat(500)}${index}` }).id)
+  }
+  await waitFor(() => queue.list().every(task => task.status === 'completed'))
+  const listed = queue.list()
+  assert.equal(listed.length, 2, 'byte budget caps retained results below the count window')
+  const retained = ids.filter(id => queue.get(id) !== undefined)
+  assert.equal(retained.length, 2)
+  assert.deepEqual(new Set(retained), new Set(ids.slice(-2)), 'the newest results are kept')
+  assert.equal(queue.summaries().every(summary => summary.request.refName === undefined), true)
+  assert.equal(sanitizeRefName('a.png、a.png、b.png'), 'a.png、b.png')
 })

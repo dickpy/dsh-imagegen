@@ -8,6 +8,13 @@ import { SHARE_API } from '../protocol.ts'
 import type { GalleryContents, GalleryFolderAction, GalleryPlacement } from '../protocol.ts'
 import { activeImageGenLanguage } from './helpers.ts'
 
+/** Fired when this client submits/retries/cancels a task so an idle poll loop wakes up. */
+export const TASK_ACTIVITY_EVENT = 'dsh-imagegen:task-activity'
+
+function notifyTaskActivity(): void {
+  if (typeof document !== 'undefined') document.dispatchEvent(new Event(TASK_ACTIVITY_EVENT))
+}
+
 /** Error carrying the route's JSON error message. */
 export class ImageGenApiError extends Error {
   /** Stable wire code from the host. */
@@ -148,7 +155,9 @@ export class ImageGenApi {
 
   async taskSubmit(request: GenerateRequest): Promise<GenerationTask> {
     const response = await fetch(TASK_API.submit, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(request) })
-    return (await readEnvelope<{ ok: true; task: GenerationTask }>(response)).task
+    const { task } = await readEnvelope<{ ok: true; task: GenerationTask }>(response)
+    notifyTaskActivity()
+    return task
   }
 
   async taskList(): Promise<GenerationTaskSummary[]> {
@@ -164,12 +173,16 @@ export class ImageGenApi {
 
   async taskCancel(id: string): Promise<GenerationTask> {
     const response = await fetch(TASK_API.cancel, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) })
-    return (await readEnvelope<{ ok: true; task: GenerationTask }>(response)).task
+    const { task } = await readEnvelope<{ ok: true; task: GenerationTask }>(response)
+    notifyTaskActivity()
+    return task
   }
 
   async taskRetry(id: string): Promise<GenerationTask> {
     const response = await fetch(TASK_API.retry, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id }) })
-    return (await readEnvelope<{ ok: true; task: GenerationTask }>(response)).task
+    const { task } = await readEnvelope<{ ok: true; task: GenerationTask }>(response)
+    notifyTaskActivity()
+    return task
   }
 
   /**
@@ -285,6 +298,18 @@ export class ImageGenApi {
     })
     const body = await readEnvelope<{ ok: true; entries: HistoryEntry[] }>(response)
     return body.entries
+  }
+
+  /** Upload one browser-generated small JPEG thumbnail to the host cache. */
+  async saveThumbnail(kind: 'history' | 'gallery', file: string, dataUrl: string): Promise<string | undefined> {
+    const base = kind === 'history' ? HISTORY_API.thumbnail : GALLERY_API.thumbnail
+    const response = await fetch(base, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ file, dataUrl }),
+    })
+    const body = await readEnvelope<{ ok: true; url: string }>(response)
+    return body.url
   }
 
   /** List the host-persisted gallery (newest first). */

@@ -12,7 +12,9 @@ import { promises as fs } from 'node:fs'
 import { pickImageMetadata } from './image-metadata.ts'
 import { createHash, randomUUID } from 'node:crypto'
 import path from 'node:path'
-import { GALLERY_FOLDER_NAME_LIMIT, type GalleryContents, type GalleryFolder, type GalleryFolderAction, type GalleryPlacement, type GenerateMode, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
+import { GALLERY_API, GALLERY_FOLDER_NAME_LIMIT, type GalleryContents, type GalleryFolder, type GalleryFolderAction, type GalleryPlacement, type GenerateMode, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
+import { sanitizeRefName } from './ref-name.ts'
+import { clearThumbnails, readThumbnail, removeThumbnail, thumbnailFileOf, writeThumbnail } from './image-thumbnails.ts'
 import { notifyImageSaved } from './storage-sync.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 
@@ -255,11 +257,13 @@ function isStoredEntry(value: unknown): value is StoredEntry {
 async function removeImageFiles(images: StoredImage[]): Promise<void> {
   for (const image of images) {
     try { await fs.rm(path.join(imagesDir(), image.file), { force: true }) } catch { /* ignore */ }
+    await removeThumbnail(galleryDir(), image.file)
   }
 }
 
 /** Project a stored entry onto the wire shape (image URLs). */
 function toWire(entry: StoredEntry): HistoryEntry {
+  const refName = sanitizeRefName(entry.refName)
   return {
     id: entry.id,
     createdAt: entry.createdAt,
@@ -270,14 +274,18 @@ function toWire(entry: StoredEntry): HistoryEntry {
     quality: entry.quality,
     detail: entry.detail,
     n: entry.n,
-    images: entry.images.map(image => ({
-      url: `/api/dsh-imagegen/gallery/image/${image.file}`,
-      mime: image.mime,
-      ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
-      ...image.durationMs === undefined ? {} : { durationMs: image.durationMs },
-      ...pickImageMetadata(image),
-    })),
-    ...entry.refName === undefined ? {} : { refName: entry.refName },
+    images: entry.images.map(image => {
+      const thumb = thumbnailFileOf(image.file)
+      return {
+        url: `/api/dsh-imagegen/gallery/image/${image.file}`,
+        mime: image.mime,
+        ...thumb === undefined ? {} : { thumbUrl: `${GALLERY_API.thumbnail}/${thumb}` },
+        ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
+        ...image.durationMs === undefined ? {} : { durationMs: image.durationMs },
+        ...pickImageMetadata(image),
+      }
+    }),
+    ...refName === undefined ? {} : { refName },
     ...entry.tags === undefined ? {} : { tags: entry.tags },
     ...entry.folderId === undefined ? {} : { folderId: entry.folderId },
     ...entry.channel === undefined ? {} : { channel: entry.channel },
@@ -345,6 +353,7 @@ export async function appendGallery(input: HistoryEntryInput, placement?: Galler
     await ensureDirs()
     const prefix = safeId(input.id)
     const storedImages: StoredImage[] = []
+    const refName = sanitizeRefName(input.refName)
     const entry: StoredEntry = {
       id: input.id,
       createdAt: input.createdAt,
@@ -357,7 +366,7 @@ export async function appendGallery(input: HistoryEntryInput, placement?: Galler
       n: input.n,
       images: storedImages,
       ...hash === undefined ? {} : { hash },
-      ...input.refName === undefined ? {} : { refName: input.refName },
+      ...refName === undefined ? {} : { refName },
       ...input.channelId === undefined ? {} : { channelId: input.channelId },
       ...input.channel === undefined ? {} : { channel: input.channel },
       ...input.workflow === undefined ? {} : { workflow: input.workflow },
@@ -456,8 +465,19 @@ export async function clearGallery(): Promise<HistoryEntry[]> {
     const { entries, folders } = await readIndex()
     await writeIndex({ entries: [], folders })
     for (const entry of entries) await removeImageFiles(entry.images)
+    await clearThumbnails(galleryDir())
     return []
   })
+}
+
+/** Save one browser-generated JPEG thumbnail for a gallery image. */
+export async function saveGalleryThumb(file: string, dataUrl: string): Promise<string | undefined> {
+  return writeThumbnail(galleryDir(), file, dataUrl)
+}
+
+/** Read a cached gallery thumbnail; undefined on a cold cache. */
+export async function readGalleryThumb(file: string): Promise<Buffer | undefined> {
+  return readThumbnail(galleryDir(), file)
 }
 
 /** Read one stored image file by its (validated) file name. */
