@@ -1329,18 +1329,19 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 
 .historyCategoryFilters .historyCategoryPick {
   gap: 4px;
-  font-size: 14.4px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
+  padding-inline: 6px;
 }
 
 .historyCategoryFilters .historyCategoryCount {
-  font-size: 13.2px;
+  font-size: 11px;
 }
 
 .historyCategoryCaret svg,
 .historyCategoryPick > svg {
-  width: 15.6px;
-  height: 15.6px;
+  width: 14px;
+  height: 14px;
 }
 
 @container (max-width: 200px) {
@@ -1413,7 +1414,7 @@ html[data-dsh-imagegen-sidebar-takeover] [data-dsh-imagegen-brand-empty][data-is
 }
 
 .historyCategoryRow[data-active] > .historyCategoryPick {
-  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary, var(--dsw-alias-label-secondary, #64748b)) 16%, transparent);
 }
 
 .historyCategoryRow[data-drop] {

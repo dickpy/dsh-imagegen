@@ -14,7 +14,7 @@ async function openPage() {
   const errors = []
   const vc = new VirtualConsole()
   vc.on('jsdomError', error => errors.push(error.message))
-  const dom = await JSDOM.fromURL(`${base}/?takeover`, {
+  const dom = await JSDOM.fromURL(`${base}/?takeover&staleCss`, {
     resources: 'usable',
     runScripts: 'dangerously',
     pretendToBeVisual: true,
@@ -64,6 +64,9 @@ try {
   assert.doesNotMatch(page.document.querySelector('[data-history-categories]').textContent, /素材管理|Asset manager|Менеджер/)
   const categoryList = page.document.querySelector('[data-history-category-list]')
   const filters = page.document.querySelector('[data-history-category-filters]')
+  const styles = page.document.querySelectorAll('style[data-plugin-css="@dickpy/dsh-imagegen/panel.module.css"]')
+  assert.equal(styles.length, 1)
+  assert.ok(styles[0].textContent.includes(filters.className), 'replace stale sidebar styles after a plugin update')
   assert.ok(filters.firstElementChild.querySelector('[data-history-category-all]'))
   assert.ok(filters.lastElementChild.querySelector('[data-history-category-uncategorized]'))
   assert.ok(filters.nextElementSibling.querySelector('[data-history-category-new]'))

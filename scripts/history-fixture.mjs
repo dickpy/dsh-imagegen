@@ -96,7 +96,7 @@ export async function startHistoryFixture({ routes = [] } = {}) {
         ? shellBase.replace('<button class="host_brand" type="button" data-islands-part="brand-button">DSH</button>', '').replace('<button class="host_brand" type="button">DSH 0.2.2-rc.3</button>', '')
         : shellBase
       const bodyAttr = islands ? ' data-islands-ui' : ''
-      return res.end(`<!doctype html><html data-dsh-imagegen-active${takeover ? ' data-dsh-imagegen-sidebar-takeover' : ''}><meta charset="utf-8"><style>${style}</style><body${bodyAttr}>${shell}<div id="root"></div><script src="/preview.js"></script><script>${iconInject};${mountSidebar}</script></body></html>`)
+      return res.end(`<!doctype html><html data-dsh-imagegen-active${takeover ? ' data-dsh-imagegen-sidebar-takeover' : ''}><meta charset="utf-8"><style>${style}</style>${req.url.includes("staleCss") ? '<style data-plugin-css="@dickpy/dsh-imagegen/panel.module.css">/* previous build */</style>' : ""}<body${bodyAttr}>${shell}<div id="root"></div><script src="/preview.js"></script><script>${iconInject};${mountSidebar}</script></body></html>`)
     }
     let raw = ''; for await (const part of req) raw += part
     const body = raw ? JSON.parse(raw) : {}
