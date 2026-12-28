@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { setImageDataRoot } from '../src/image-storage-path.ts'
-import { appendGallery, listGallery } from '../src/gallery-store.ts'
-import { addTemplateFavorite, clearTemplateFavoritesMemo, listTemplateFavorites, setLegacyFavoritesPathForTests } from '../src/template-favorites.ts'
+import { appendGallery, listGallery, updateGalleryTags } from '../src/gallery-store.ts'
+import { setStorageSyncHandler } from '../src/storage-sync.ts'
+import { addTemplateFavorite, clearTemplateFavoritesMemo, listTemplateFavorites, removeTemplateFavorite, setLegacyFavoritesPathForTests } from '../src/template-favorites.ts'
 
 // Never let the legacy-import probe read the developer's real home directory.
 const absentLegacy = path.join(tmpdir(), `dsh-imagegen-legacy-absent-${process.pid}.json`)
@@ -66,6 +67,68 @@ test('a gallery index with partially invalid entries keeps the valid rows and th
   assert.equal(entries.length, 1)
   assert.equal(entries[0].id, 'a-1')
   assert.equal(quarantineBackups(galleryDir, 'index.json').length, 1)
+})
+
+test('gallery index, images, sync and queued tags stay in the starting root during a switch', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'dsh-imagegen-gallery-switch-'))
+  t.after(() => {
+    setStorageSyncHandler(undefined)
+    rmSync(root, { recursive: true, force: true })
+  })
+  const a = path.join(root, 'a'), b = path.join(root, 'b')
+  setImageDataRoot(b)
+  await appendGallery(galleryInput('other'))
+  const saved = []
+  setStorageSyncHandler((kind, file) => saved.push([kind, file]))
+  setImageDataRoot(a)
+  // Switch after A's index was opened, before the image and index writes.
+  const readFile = fs.readFile
+  t.mock.method(fs, 'readFile', async (...args) => {
+    try { return await readFile(...args) } finally { setImageDataRoot(b) }
+  }, { times: 1 })
+  const [appended] = await Promise.all([
+    appendGallery(galleryInput('here')),
+    updateGalleryTags('here', ['queued']),
+  ])
+  assert.equal(appended.added, true)
+  assert.deepEqual((await listGallery()).map(row => row.id), ['other'])
+  setImageDataRoot(a)
+  const [entry] = await listGallery()
+  assert.equal(entry.id, 'here')
+  assert.deepEqual(entry.tags, ['queued'])
+  const file = path.join(a, 'gallery', 'images', path.basename(entry.images[0].url))
+  assert.deepEqual(saved, [['gallery', file]])
+  assert.equal(readFileSync(file, 'utf8'), 'hi')
+})
+
+test('overlapping favorites writes and reads are ordered independently per starting root', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'dsh-imagegen-favorites-switch-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const a = path.join(root, 'a'), b = path.join(root, 'b')
+  const add = id => addTemplateFavorite('vibeui', favoriteCase(id))
+  const keys = rows => rows.map(row => row.key)
+  setImageDataRoot(a)
+  const batch = [add('a'), add('b'), listTemplateFavorites(), removeTemplateFavorite('vibeui:a'), add('c')]
+  setImageDataRoot(b)
+  const [, , snapshot] = await Promise.all([...batch, add('other')])
+  assert.deepEqual(keys(snapshot), ['vibeui:b', 'vibeui:a'])
+  clearTemplateFavoritesMemo()
+  assert.deepEqual(keys(await listTemplateFavorites()), ['vibeui:other'])
+  setImageDataRoot(a)
+  assert.deepEqual(keys(await listTemplateFavorites()), ['vibeui:c', 'vibeui:b'])
+})
+
+test('a failed favorite write does not poison the queue or the memo', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'dsh-imagegen-favorites-retry-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  setImageDataRoot(root)
+  t.mock.method(fs, 'rename', async () => { throw new Error('mock failure') }, { times: 1 })
+  const [, result] = await Promise.all([
+    assert.rejects(addTemplateFavorite('vibeui', favoriteCase('lost')), /mock failure/),
+    addTemplateFavorite('vibeui', favoriteCase('kept')),
+  ])
+  assert.deepEqual(result.map(entry => entry.key), ['vibeui:kept'])
+  assert.deepEqual(readdirSync(path.join(root, 'templates')), ['favorites.json'])
 })
 
 test('a corrupt favorites file is backed up and the next star keeps the backup', async t => {

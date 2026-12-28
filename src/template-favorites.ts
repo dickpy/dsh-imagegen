@@ -9,6 +9,7 @@
  */
 
 import { constants as fsConstants, promises as fs } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { isTemplateSourceId, type TemplateCase, type TemplateFavorite } from './protocol.ts'
@@ -41,6 +42,21 @@ const MAX_FAVORITES = 1000
  *  list into the new one would overwrite that root's favorites. */
 interface FavoritesMemo { path: string; entries: TemplateFavorite[] }
 let memo: FavoritesMemo | undefined
+
+// Reads can migrate the legacy file or populate the memo. Order them with
+// read-modify-write operations, capturing the configured file before queuing.
+const pending = new Map<string, Promise<void>>()
+
+function withFavoritesFile<T>(operation: (file: string) => Promise<T>): Promise<T> {
+  const file = favoritesPath()
+  const key = process.platform === 'win32' ? file.toLowerCase() : file
+  const previous = pending.get(key) ?? Promise.resolve()
+  const next = previous.then(() => operation(file))
+  const tail = next.then(() => undefined, () => undefined)
+  pending.set(key, tail)
+  void tail.then(() => { if (pending.get(key) === tail) pending.delete(key) })
+  return next
+}
 
 /** Build the stable key of one case within a source. */
 export function templateFavoriteKey(sourceId: string, caseId: string): string {
@@ -106,9 +122,8 @@ async function trimQuarantine(dir: string, prefix: string, keep: number): Promis
  */
 let quarantineSignature = ''
 
-async function quarantineFavorites(): Promise<void> {
+async function quarantineFavorites(file: string): Promise<void> {
   try {
-    const file = favoritesPath()
     const stat = await fs.stat(file)
     const signature = `${file}:${stat.size}:${stat.mtimeMs}`
     if (signature === quarantineSignature) return
@@ -146,11 +161,14 @@ async function migrateLegacyFavorites(target: string): Promise<void> {
   }
 }
 
+export function listTemplateFavorites(): Promise<TemplateFavorite[]> {
+  return withFavoritesFile(readFavorites)
+}
+
 /** Read + parse the favorites file (memoized per path). A corrupt file is
  *  backed up (see quarantineFavorites) instead of being silently overwritten
  *  by the next star/unstar. */
-export async function listTemplateFavorites(): Promise<TemplateFavorite[]> {
-  const file = favoritesPath()
+async function readFavorites(file: string): Promise<TemplateFavorite[]> {
   if (memo !== undefined && memo.path === file) return memo.entries
   let raw = await readFavoritesFile(file)
   if (raw === undefined) {
@@ -165,26 +183,25 @@ export async function listTemplateFavorites(): Promise<TemplateFavorite[]> {
   try {
     parsed = JSON.parse(raw)
   } catch {
-    await quarantineFavorites()
+    await quarantineFavorites(file)
     memo = { path: file, entries: [] }
     return memo.entries
   }
   if (!Array.isArray(parsed)) {
-    await quarantineFavorites()
+    await quarantineFavorites(file)
     memo = { path: file, entries: [] }
     return memo.entries
   }
   const valid = parsed.map(normalizeFavorite).filter((entry): entry is TemplateFavorite => entry !== undefined)
-  if (valid.length !== parsed.length) await quarantineFavorites()
+  if (valid.length !== parsed.length) await quarantineFavorites(file)
   memo = { path: file, entries: valid }
   return memo.entries
 }
 
 /** Persist the list atomically and update the memo. */
-async function writeFavorites(entries: TemplateFavorite[]): Promise<void> {
-  const file = favoritesPath()
+async function writeFavorites(file: string, entries: TemplateFavorite[]): Promise<void> {
   await fs.mkdir(path.dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${process.pid}`
+  const tmp = `${file}.tmp-${randomUUID()}`
   try {
     await fs.writeFile(tmp, JSON.stringify(entries, null, 2), 'utf8')
     await fs.rename(tmp, file)
@@ -198,21 +215,25 @@ async function writeFavorites(entries: TemplateFavorite[]): Promise<void> {
 /** Star one template. Re-starring refreshes the snapshot and is idempotent. */
 export async function addTemplateFavorite(sourceId: string, item: TemplateCase): Promise<TemplateFavorite[]> {
   if (!isTemplateSourceId(sourceId)) throw new Error(`未知的模板库来源：${sourceId}`)
-  const key = templateFavoriteKey(sourceId, item.id)
-  const rest = (await listTemplateFavorites()).filter(entry => entry.key !== key)
-  const entry: TemplateFavorite = { key, sourceId, savedAt: new Date().toISOString(), case: item }
-  const next = [entry, ...rest].slice(0, MAX_FAVORITES)
-  await writeFavorites(next)
-  return next
+  return withFavoritesFile(async file => {
+    const key = templateFavoriteKey(sourceId, item.id)
+    const rest = (await readFavorites(file)).filter(entry => entry.key !== key)
+    const entry: TemplateFavorite = { key, sourceId, savedAt: new Date().toISOString(), case: item }
+    const next = [entry, ...rest].slice(0, MAX_FAVORITES)
+    await writeFavorites(file, next)
+    return next
+  })
 }
 
 /** Unstar one template by key; unknown keys are a no-op. */
 export async function removeTemplateFavorite(key: string): Promise<TemplateFavorite[]> {
-  const current = await listTemplateFavorites()
-  const next = current.filter(entry => entry.key !== key)
-  if (next.length === current.length) return next
-  await writeFavorites(next)
-  return next
+  return withFavoritesFile(async file => {
+    const current = await readFavorites(file)
+    const next = current.filter(entry => entry.key !== key)
+    if (next.length === current.length) return next
+    await writeFavorites(file, next)
+    return next
+  })
 }
 
 /** Drop the in-memory memo (tests). */

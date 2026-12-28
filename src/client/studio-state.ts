@@ -69,3 +69,31 @@ export function writeStudioRuns(storage: Pick<Storage, 'setItem'> | null | undef
 export function studioRetryRequest(request: GenerateRequest): GenerateRequest {
   return { ...request, n: 1 }
 }
+
+/** Generated images are padded base64. Counting the padding rejects an exact-limit image. */
+export function imageByteLength(b64: string): number {
+  return Math.floor(b64.length * 3 / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0)
+}
+
+/** A retry creates another version of the same slot, not a new slot to regenerate. */
+export function regenerationTargets<T extends { id: string; label: string; slotKey: string }>(items: T[], label: string): T[] {
+  const latest = new Map<string, T>()
+  for (const item of items) {
+    if (item.label !== label) continue
+    const key = item.slotKey || item.id
+    if (!latest.has(key)) latest.set(key, item) // both history and live tasks are newest first
+  }
+  return [...latest.values()]
+}
+
+/** Keep accepted tasks even if a sibling submission failed. Never resubmit on a transport error. */
+export async function submitBatch<T>(items: T[], submit: (item: T) => Promise<GenerationTask>) {
+  const results = await Promise.allSettled(items.map(async item => submit(item)))
+  const accepted: GenerationTask[] = []
+  const rejected: { item: T; reason: unknown }[] = []
+  results.forEach((result, i) => {
+    if (result.status === 'fulfilled') accepted.push(result.value)
+    else rejected.push({ item: items[i]!, reason: result.reason })
+  })
+  return { accepted, rejected }
+}

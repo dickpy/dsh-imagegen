@@ -119,6 +119,8 @@ export function TemplateLibrary(props: {
   const [lists, setLists] = useState<Record<string, TemplateListResult>>({})
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({})
   const [favorites, setFavorites] = useState<TemplateFavorite[]>([])
+  const [favoriteError, setFavoriteError] = useState<string | null>(null)
+  const favoriteQueue = useRef<Promise<TemplateFavorite[]>>(Promise.resolve([]))
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState('')
   const [favoritesView, setFavoritesView] = useState(false)
@@ -151,8 +153,16 @@ export function TemplateLibrary(props: {
   // Load the first source plus the favorites on open; focus the search box.
   useEffect(() => {
     loadSource(TEMPLATE_SOURCES[0]!.id)
-    api.favoritesList().then(setFavorites).catch(() => { /* favorites stay empty; toggling retries */ })
+    let disposed = false
+    favoriteQueue.current = api.favoritesList().then(entries => {
+      if (!disposed) setFavorites(entries)
+      return entries
+    }).catch(caught => {
+      if (!disposed) setFavoriteError(`${tt('templates.favorites')}: ${errorMessage(caught)}`)
+      return []
+    })
     searchRef.current?.focus()
+    return () => { disposed = true }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -275,13 +285,23 @@ export function TemplateLibrary(props: {
     }
   }
 
-  /** Star / unstar one template, preserving its owning source. */
+  // Every response replaces the whole list. Queue clicks behind the initial
+  // read and toggle from the last confirmed state, not a stale render.
   const toggleFavorite = (sourceId: string, item: TemplateCase): void => {
     const key = favoriteKeyOf(sourceId, item)
-    const pending = favKeys.has(key)
-      ? api.favoritesRemove(key)
-      : api.favoritesAdd(sourceId, item)
-    pending.then(setFavorites).catch(() => { /* leave the star as-is on failure */ })
+    setFavoriteError(null)
+    favoriteQueue.current = favoriteQueue.current.then(async current => {
+      const remove = current.some(entry => entry.key === key)
+      try {
+        const next = remove ? await api.favoritesRemove(key) : await api.favoritesAdd(sourceId, item)
+        setFavorites(next)
+        return next
+      } catch (caught) {
+        const action = tt(remove ? 'templates.favoriteRemove' : 'templates.favoriteAdd')
+        setFavoriteError(`${action}: ${item.title} — ${errorMessage(caught)}`)
+        return current
+      }
+    })
   }
 
   /** Mirror every reference image of the active source through the host cache. */
@@ -470,6 +490,7 @@ export function TemplateLibrary(props: {
         </div>
 
         {notice !== null ? <div className={css.notice} role="status">{notice}</div> : null}
+        {selected === null && favoriteError !== null ? <div className={css.partialError} role="alert">{favoriteError}</div> : null}
 
         <div className={css.body}>
           {loading && visibleItems.length === 0 ? (
@@ -548,6 +569,7 @@ export function TemplateLibrary(props: {
               </div>
               {props.appendOnly ? <p className={css.applyHint}>{tt('templates.ecommerceHint')}</p> : null}
               <pre className={css.detailPrompt}>{selected.item.prompt}</pre>
+              {favoriteError !== null ? <div className={css.partialError} role="alert">{favoriteError}</div> : null}
               <div className={css.detailActions}>
                 <Button variant="primary" size="md" onClick={() => applySelected(props.appendOnly ? 'append' : 'replace')}>
                   {tt(props.appendOnly ? 'templates.applyStyle' : props.hasExistingPrompt ? 'templates.replace' : 'templates.use')}

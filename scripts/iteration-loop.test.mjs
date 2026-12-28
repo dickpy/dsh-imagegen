@@ -20,7 +20,7 @@ function runtime() {
   let task
   return { requests, queue: {
     submit(request) { requests.push(request); task = { id: 'task', request, status: 'completed', result: { images: [image] } }; return task },
-    list: () => [task], subscribe: () => () => {}, cancel() {},
+    getFull: async id => task.id === id ? task : undefined, subscribe: () => () => {}, cancel() {},
   } }
 }
 

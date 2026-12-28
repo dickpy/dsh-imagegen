@@ -19,8 +19,8 @@ import { notifyImageSaved } from './storage-sync.ts'
 import { imageDataRoot } from './image-storage-path.ts'
 
 function galleryDir(): string { return path.join(imageDataRoot(), 'gallery') }
-function indexPath(): string { return path.join(galleryDir(), 'index.json') }
-function imagesDir(): string { return path.join(galleryDir(), 'images') }
+function indexPath(root: string): string { return path.join(root, 'index.json') }
+function imagesDir(root: string): string { return path.join(root, 'images') }
 
 /** One gallery entry carries the same wire shape as a history entry. */
 export interface GalleryAppendResult {
@@ -43,8 +43,10 @@ export class GalleryFolderError extends Error {
 // overlapping requests cannot each read an old index and lose the other's row.
 let pendingMutation: Promise<void> = Promise.resolve()
 
-function mutateGallery<T>(operation: () => Promise<T>): Promise<T> {
-  const next = pendingMutation.then(operation, operation)
+function mutateGallery<T>(operation: (root: string) => Promise<T>): Promise<T> {
+  // Settings can switch directories while a mutation is queued or awaiting I/O.
+  const root = galleryDir()
+  const next = pendingMutation.then(() => operation(root))
   pendingMutation = next.then(() => undefined, () => undefined)
   return next
 }
@@ -132,8 +134,8 @@ function fingerprint(input: HistoryEntryInput): string | undefined {
 }
 
 /** Ensure the storage directories exist. */
-async function ensureDirs(): Promise<void> {
-  await fs.mkdir(imagesDir(), { recursive: true })
+async function ensureDirs(root: string): Promise<void> {
+  await fs.mkdir(imagesDir(root), { recursive: true })
 }
 
 /** Keep the newest backups only, so repeated corruption cannot grow unbounded. */
@@ -156,16 +158,17 @@ async function trimQuarantine(dir: string, prefix: string, keep: number): Promis
  */
 let quarantineSignature = ''
 
-async function quarantineIndex(): Promise<void> {
+async function quarantineIndex(root: string): Promise<void> {
   try {
-    const stat = await fs.stat(indexPath())
-    const signature = `${indexPath()}:${stat.size}:${stat.mtimeMs}`
+    const file = indexPath(root)
+    const stat = await fs.stat(file)
+    const signature = `${file}:${stat.size}:${stat.mtimeMs}`
     if (signature === quarantineSignature) return
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')
     const prefix = 'index.json.bad-'
-    await fs.copyFile(indexPath(), path.join(galleryDir(), `${prefix}${stamp}`))
+    await fs.copyFile(file, path.join(root, `${prefix}${stamp}`))
     quarantineSignature = signature
-    await trimQuarantine(galleryDir(), prefix, 3)
+    await trimQuarantine(root, prefix, 3)
   } catch {
     // Best effort: a failing backup must not block the read path.
   }
@@ -176,10 +179,10 @@ async function quarantineIndex(): Promise<void> {
  *  write, so the previous gallery stays recoverable by hand. A failed read
  *  (EACCES, EBUSY, ...) is not "empty": reporting it as empty would let the
  *  next append replace the index without a backup. */
-async function readIndex(): Promise<IndexFile> {
+async function readIndex(root: string): Promise<IndexFile> {
   let raw: string
   try {
-    raw = await fs.readFile(indexPath(), 'utf8')
+    raw = await fs.readFile(indexPath(root), 'utf8')
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { entries: [], folders: [] }
     throw error
@@ -188,16 +191,16 @@ async function readIndex(): Promise<IndexFile> {
   try {
     parsed = JSON.parse(raw)
   } catch {
-    await quarantineIndex()
+    await quarantineIndex(root)
     return { entries: [], folders: [] }
   }
   if (parsed === null || typeof parsed !== 'object') {
-    await quarantineIndex()
+    await quarantineIndex(root)
     return { entries: [], folders: [] }
   }
   const { entries, folders: rawFolders = [] } = parsed as { entries?: unknown; folders?: unknown }
   if (!Array.isArray(entries)) {
-    await quarantineIndex()
+    await quarantineIndex(root)
     return { entries: [], folders: [] }
   }
   const valid = entries.filter(isStoredEntry)
@@ -207,19 +210,20 @@ async function readIndex(): Promise<IndexFile> {
   if (valid.length !== entries.length || !Array.isArray(rawFolders) || folders.length !== rawFolders.length || unknownFolders.length > 0) {
     // Partial corruption: keep serving the valid rows, but preserve what was
     // on disk before the next write drops the invalid ones.
-    await quarantineIndex()
+    await quarantineIndex(root)
   }
   for (const entry of unknownFolders) delete entry.folderId
   return { entries: valid, folders }
 }
 
 /** Persist the index. */
-async function writeIndex(index: IndexFile): Promise<void> {
-  await ensureDirs()
-  const tmp = `${indexPath()}.tmp-${process.pid}`
+async function writeIndex(root: string, index: IndexFile): Promise<void> {
+  await ensureDirs(root)
+  const file = indexPath(root)
+  const tmp = `${file}.tmp-${process.pid}`
   try {
     await fs.writeFile(tmp, JSON.stringify(index), 'utf8')
-    await fs.rename(tmp, indexPath())
+    await fs.rename(tmp, file)
   } catch (error) {
     await fs.rm(tmp, { force: true }).catch(() => {})
     throw error
@@ -254,10 +258,10 @@ function isStoredEntry(value: unknown): value is StoredEntry {
 }
 
 /** Remove one entry's image files (best effort). */
-async function removeImageFiles(images: StoredImage[]): Promise<void> {
+async function removeImageFiles(root: string, images: StoredImage[]): Promise<void> {
   for (const image of images) {
-    try { await fs.rm(path.join(imagesDir(), image.file), { force: true }) } catch { /* ignore */ }
-    await removeThumbnail(galleryDir(), image.file)
+    try { await fs.rm(path.join(imagesDir(root), image.file), { force: true }) } catch { /* ignore */ }
+    await removeThumbnail(root, image.file)
   }
 }
 
@@ -305,7 +309,7 @@ export async function listGallery(): Promise<HistoryEntry[]> {
 }
 
 export async function listGalleryContents(): Promise<GalleryContents> {
-  const { entries, folders } = await readIndex()
+  const { entries, folders } = await readIndex(galleryDir())
   return { entries: entries.map(toWire), folders }
 }
 
@@ -337,8 +341,8 @@ function placeEntry(entry: StoredEntry, folderId: string | null): void {
 
 /** Append or organize an image in the same transaction as content deduplication. */
 export async function appendGallery(input: HistoryEntryInput, placement?: GalleryPlacement): Promise<GalleryAppendResult> {
-  return mutateGallery(async () => {
-    const index = await readIndex()
+  return mutateGallery(async root => {
+    const index = await readIndex(root)
     if (placement !== undefined && placement.folderId !== null) requireFolder(index.folders, placement.folderId)
     const hash = fingerprint(input)
     const existing = hash === undefined ? undefined : index.entries.find(entry => entry.hash === hash)
@@ -346,11 +350,11 @@ export async function appendGallery(input: HistoryEntryInput, placement?: Galler
       if (placement !== undefined) {
         placeEntry(existing, placement.folderId)
         if (placement.tags.length > 0) existing.tags = normalizedTags([...(existing.tags ?? []), ...placement.tags])
-        await writeIndex(index)
+        await writeIndex(root, index)
       }
       return { entries: index.entries.map(toWire), added: false }
     }
-    await ensureDirs()
+    await ensureDirs(root)
     const prefix = safeId(input.id)
     const storedImages: StoredImage[] = []
     const refName = sanitizeRefName(input.refName)
@@ -383,7 +387,7 @@ export async function appendGallery(input: HistoryEntryInput, placement?: Galler
     try {
       for (const [position, image] of input.images.entries()) {
         const file = `${prefix}-${position}.${extensionOf(image.mime)}`
-        const handle = await fs.open(path.join(imagesDir(), file), 'wx')
+        const handle = await fs.open(path.join(imagesDir(root), file), 'wx')
         storedImages.push({
           file,
           mime: image.mime,
@@ -394,43 +398,43 @@ export async function appendGallery(input: HistoryEntryInput, placement?: Galler
         try { await handle.writeFile(Buffer.from(image.b64, 'base64')) } finally { await handle.close() }
       }
       index.entries.unshift(entry)
-      await writeIndex(index)
+      await writeIndex(root, index)
     } catch (error) {
-      await removeImageFiles(storedImages)
+      await removeImageFiles(root, storedImages)
       throw error
     }
-    for (const image of storedImages) notifyImageSaved('gallery', path.join(imagesDir(), image.file))
+    for (const image of storedImages) notifyImageSaved('gallery', path.join(imagesDir(root), image.file))
     return { entries: index.entries.map(toWire), added: true }
   })
 }
 
 /** Remove one entry (and its image files). */
 export async function removeGallery(id: string): Promise<HistoryEntry[]> {
-  return mutateGallery(async () => {
-    const index = await readIndex()
+  return mutateGallery(async root => {
+    const index = await readIndex(root)
     const target = index.entries.find(entry => entry.id === id)
     index.entries = index.entries.filter(entry => entry.id !== id)
-    await writeIndex(index)
-    if (target !== undefined) await removeImageFiles(target.images)
+    await writeIndex(root, index)
+    if (target !== undefined) await removeImageFiles(root, target.images)
     return index.entries.map(toWire)
   })
 }
 
 /** Replace the user-managed labels for one gallery entry. */
 export async function updateGalleryTags(id: string, tags: string[]): Promise<HistoryEntry[]> {
-  return mutateGallery(async () => {
-    const index = await readIndex()
+  return mutateGallery(async root => {
+    const index = await readIndex(root)
     const target = index.entries.find(entry => entry.id === id)
     if (target !== undefined) target.tags = normalizedTags(tags)
-    await writeIndex(index)
+    await writeIndex(root, index)
     return index.entries.map(toWire)
   })
 }
 
 /** Keep folder membership and folder definitions in one atomic index write. */
 export async function updateGalleryFolders(request: GalleryFolderAction): Promise<GalleryContents> {
-  return mutateGallery(async () => {
-    const index = await readIndex()
+  return mutateGallery(async root => {
+    const index = await readIndex(root)
     switch (request.action) {
       case 'create':
         index.folders.push({ id: randomUUID(), name: folderName(index.folders, request.name) })
@@ -454,18 +458,18 @@ export async function updateGalleryFolders(request: GalleryFolderAction): Promis
         break
       }
     }
-    await writeIndex(index)
+    await writeIndex(root, index)
     return { entries: index.entries.map(toWire), folders: index.folders }
   })
 }
 
 /** Remove every entry (and all image files). */
 export async function clearGallery(): Promise<HistoryEntry[]> {
-  return mutateGallery(async () => {
-    const { entries, folders } = await readIndex()
-    await writeIndex({ entries: [], folders })
-    for (const entry of entries) await removeImageFiles(entry.images)
-    await clearThumbnails(galleryDir())
+  return mutateGallery(async root => {
+    const { entries, folders } = await readIndex(root)
+    await writeIndex(root, { entries: [], folders })
+    for (const entry of entries) await removeImageFiles(root, entry.images)
+    await clearThumbnails(root)
     return []
   })
 }
@@ -486,7 +490,7 @@ export async function readGalleryImage(file: string): Promise<{ data: Buffer; mi
   // store writes — so the route can never escape the images directory.
   if (!/^[a-zA-Z0-9][a-zA-Z0-9-]*-[0-9]+\.(png|jpg|jpeg|webp|gif)$/.test(file)) return undefined
   try {
-    const data = await fs.readFile(path.join(imagesDir(), file))
+    const data = await fs.readFile(path.join(imagesDir(galleryDir()), file))
     return { data, mime: mimeOfFile(file) }
   } catch {
     return undefined

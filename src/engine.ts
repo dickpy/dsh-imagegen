@@ -107,7 +107,7 @@ async function withTransientRetry<T>(run: () => Promise<T>, signal?: AbortSignal
  * stays a completed task and names the failures in `partialError`, which the
  * board renders on the positions that lost their request.
  */
-function fanOutResult(settled: Array<PromiseSettledResult<GeneratedImage[]>>, requested: number): GenerateResult {
+export function fanOutResult(settled: Array<PromiseSettledResult<GeneratedImage[]>>, requested: number): GenerateResult {
   const images: GeneratedImage[] = []
   let firstFailure: ImageGenError | undefined
   let firstReason: unknown
@@ -125,7 +125,8 @@ function fanOutResult(settled: Array<PromiseSettledResult<GeneratedImage[]>>, re
     throw firstReason instanceof Error ? firstReason : new ImageGenError('上游并行请求全部失败', 'generate-failed')
   }
   if (failedCount > 0) {
-    return { images, partialError: `${failedCount}/${requested} 张图片生成失败：${firstFailure?.message ?? '未知错误'}` }
+    const reason = firstFailure ?? firstReason
+    return { images, partialError: `${failedCount}/${requested} 张图片生成失败：${reason instanceof Error ? reason.message : '未知错误'}` }
   }
   return { images }
 }
@@ -858,7 +859,6 @@ function chatErrorTextOf(payload: Record<string, unknown>): string | undefined {
 
 const ASYNC_COMPLETED_STATUSES = new Set(['completed', 'succeeded', 'succeed', 'success', 'done'])
 const ASYNC_FAILED_STATUSES = new Set(['failed', 'failure', 'cancelled', 'canceled', 'error', 'expired', 'timed_out', 'timeout', 'stopped', 'revoked'])
-const ASYNC_POLL_MAX_MS = 240_000
 const ASYNC_POLL_REQUEST_TIMEOUT_MS = 30_000
 
 /** Read a provider error message from the common nested locations. */
@@ -921,18 +921,19 @@ function isTransientPollFailure(error: ImageGenError): boolean {
 
 /**
  * Poll an asynchronous provider task until it yields image records (including ModelScope response fields).
- * The total deadline is shared by every poll and the final image downloads;
- * local task cancellation propagates through every request and sleep.
+ * Polls share one quality-tier deadline; result downloads have their own budget.
+ * Local task cancellation propagates through every request and sleep.
  */
 async function pollAsyncTask(
   baseUrl: string,
   upstream: UpstreamConfig,
   taskId: string,
+  timeoutMs: number,
   signal?: AbortSignal,
   modelScope = false,
 ): Promise<Array<Record<string, unknown>>> {
   const hasExtras = upstream.extraBody !== undefined
-  const deadline = Date.now() + ASYNC_POLL_MAX_MS
+  const deadline = Date.now() + timeoutMs
   let delay = 1000
   // The last status word (and poll error) the provider answered with, reported
   // when the deadline runs out so the user can tell "still generating" from
@@ -1023,7 +1024,7 @@ async function pollAsyncTask(
       // A failed poll is not a failed task: the provider already accepted (and
       // billed) the job, so handing this to the outer retry wrapper would
       // re-submit it. Transient poll trouble is absorbed here under the same
-      // 240 s deadline; only final classifications escape to the task.
+      // deadline; only final classifications escape to the task.
       if (!(error instanceof ImageGenError) || signal?.aborted === true || !isTransientPollFailure(error)) throw error
       lastPollError = error.message
     } finally {
@@ -1032,7 +1033,7 @@ async function pollAsyncTask(
     await waitForPoll(Math.min(delay, Math.max(1, deadline - Date.now())), signal)
     delay = Math.min(5000, delay * 2)
   }
-  throw new ImageGenError(`上游异步任务轮询超时（240 秒${lastStatus === '' ? '' : `，最后状态：${lastStatus}`}${lastPollError === '' ? '' : `，最后错误：${lastPollError}`}）`, 'upstream-timeout')
+  throw new ImageGenError(`上游异步任务轮询超时（${timeoutMs / 1000} 秒${lastStatus === '' ? '' : `，最后状态：${lastStatus}`}${lastPollError === '' ? '' : `，最后错误：${lastPollError}`}）`, 'upstream-timeout')
 }
 
 /** Merge channel fields without overwriting explicit Agent values with the same wire key. */
@@ -1201,7 +1202,8 @@ async function requestOneImage(
   if (extraBody !== undefined) applyImageExtraBody(payloadBody, extraBody, request, params.model, jsonEdit)
   const body = payloadBody instanceof FormData ? payloadBody : JSON.stringify(payloadBody)
 
-  const budget = requestSignal(signal, upstreamTimeoutMs(request))
+  const timeoutMs = upstreamTimeoutMs(request)
+  const budget = requestSignal(signal, timeoutMs)
   try {
     let response: Response
     // Seedream has no /images/edits endpoint: both modes hit generations.
@@ -1272,7 +1274,7 @@ async function requestOneImage(
     const modelScopeTaskId = modelScope && typeof record.task_id === 'string' ? record.task_id.trim() : ''
     if (modelScopeTaskId !== '') {
       const taskBaseUrl = modelScopeTaskBaseUrl(baseUrl, upstream.apiUrlFull === true)
-      const taskItems = await pollAsyncTask(taskBaseUrl, upstream, modelScopeTaskId, signal, true)
+      const taskItems = await pollAsyncTask(taskBaseUrl, upstream, modelScopeTaskId, timeoutMs, signal, true)
       if (taskItems.length === 0) throw new ImageGenError('魔搭异步任务已完成，但没有图片结果', 'upstream-empty')
       return Promise.all(taskItems.flatMap(imageItemsOf).map(item => normalizeItem(item, upstream, signal)))
     }
@@ -1285,7 +1287,7 @@ async function requestOneImage(
     }
     const asyncEntries = data.filter(entry => typeof entry.task_id === 'string' && entry.task_id.trim() !== '')
     if (asyncEntries.length > 0) {
-      const asyncRecords = (await Promise.all(asyncEntries.map(entry => pollAsyncTask(baseUrl, upstream, entry.task_id as string, signal)))).flat()
+      const asyncRecords = (await Promise.all(asyncEntries.map(entry => pollAsyncTask(baseUrl, upstream, entry.task_id as string, timeoutMs, signal)))).flat()
       if (asyncRecords.length === 0) throw new ImageGenError('上游异步任务完成但没有图片结果', 'upstream-empty')
       return Promise.all(asyncRecords.flatMap(imageItemsOf).map(item => normalizeItem(item, upstream, signal)))
     }

@@ -73,6 +73,57 @@ test('successful images keep their duration when history cannot be saved', async
   assert.equal(result.historyError, 'disk unavailable')
 })
 
+test('subscription batches save surviving images in order and report rejected or malformed siblings', async () => {
+  const entries = []
+  let calls = 0
+  const runtime = new ImageGenerationRuntime(
+    () => ({ channels: [{ ...channel, auth: 'subscription', subscription: 'grok-sub' }], defaultChannelId: channel.id }),
+    { append: async entry => { entries.push(entry); return [] } },
+    { generate: async () => {
+      const i = ++calls
+      if (i === 2 || i > 4) throw new Error('provider busy')
+      if (i === 3) return [{ b64_json: 'aW52YWxpZA==' }]
+      return [{ b64_json: png, revisedPrompt: String(i) }]
+    } },
+  )
+  const result = await runtime.run({ ...request, n: 4 })
+  assert.equal(calls, 4)
+  assert.match(result.partialError, /^2\/4 /)
+  assert.deepEqual(result.images.map(image => image.revisedPrompt), ['1', '4'])
+  assert.deepEqual(entries[0].images, result.images)
+  assert.equal(entries[0].n, 4)
+  assert.deepEqual(result.images.map(image => image.historyImageIndex), [0, 1])
+  await assert.rejects(runtime.run({ ...request, n: 2 }), /provider busy/)
+  assert.equal(entries.length, 1, 'an entirely failed batch never creates empty history')
+})
+
+test('resolved tasks never fall back after channel deletion or alias changes', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push([url, JSON.parse(init.body).model])
+    return Response.json({ data: [{ b64_json: png }] })
+  })
+  const saved = []
+  const mapping = { alias: 'Studio', id: request.model }
+  const fallback = { ...channel, models: [mapping] }
+  const selected = { ...channel, id: 'second', name: 'Renamed', apiUrl: 'https://second.example/v1', models: [mapping] }
+  const view = { channels: [fallback, selected], defaultChannelId: fallback.id }
+  const runtime = new ImageGenerationRuntime(() => view, { append: async row => { saved.push(row); return [] } })
+  const resolved = { ...request, model: mapping.alias, channelId: selected.id, channel: 'Old Name', upstream: mapping.id }
+  await runtime.run(resolved)
+  await runtime.run({ ...request, model: mapping.alias, channelId: selected.id })
+  await runtime.run({ ...request, model: mapping.alias })
+  selected.models = [{ ...mapping, id: 'replacement' }]
+  await assert.rejects(runtime.run(resolved), { code: 'model-mapping-changed' })
+  selected.models = []
+  await assert.rejects(runtime.run(resolved), { code: 'model-mapping-changed' })
+  view.channels = [fallback]
+  await assert.rejects(runtime.run(resolved), { code: 'channel-not-found' })
+  assert.deepEqual(calls, [selected, selected, fallback].map(c => [`${c.apiUrl}/images/generations`, mapping.id]))
+  assert.deepEqual(saved.map(row => [row.channelId, row.channel, row.model]),
+    [selected, selected, fallback].map(c => [c.id, c.name, mapping.alias]))
+})
+
 test('parallel tasks have independent durations and queued time is excluded', async t => {
   let now = 1000
   const responses = new Map()

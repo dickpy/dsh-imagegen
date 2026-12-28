@@ -1,25 +1,34 @@
 /** In-memory, host-resident image generation queue. */
 
 import { randomUUID } from 'node:crypto'
+import { readHistoryTask } from './history-store.ts'
 import type { GenerateRequest, GenerateResult, GenerationTask, GenerationTaskSummary } from './protocol.ts'
 
 export type GenerationTaskListener = (task: GenerationTask) => void
 
-/** Terminal tasks kept in memory with their full results. Older terminal
- *  tasks are dropped from the queue entirely: their images live in the
- *  history store on disk, the poll feed only ever surfaced the newest rows,
- *  and an unbounded array kept every base64 result resident until restart. */
+/** Terminal task identities retained, including tasks backed by history. */
 export const RETAINED_TERMINAL_TASKS = 50
 
-/** Cap on the decoded image bytes held by terminal task results. High-res 8K
- *  batches can exceed a hundred MiB each, so count-based retention alone does
- *  not bound host memory; older terminal results are evicted once the live
- *  set crosses this budget (finished images stay available in history). */
+/** Decoded byte budget for terminal inputs (including masks) and results. */
 export const MAX_TERMINAL_RESULT_BYTES = 64 * 1024 * 1024
 
-function resultBytes(task: GenerationTask): number {
-  if (task.result === undefined) return 0
-  return task.result.images.reduce((total, image) => total + Buffer.byteLength(image.b64, 'base64'), 0)
+function imageBytes(url: string | undefined): number {
+  if (!url) return 0
+  return Buffer.byteLength(url.slice(url.indexOf(',') + 1), 'base64')
+}
+
+function retainedBytes({ request, result }: GenerationTask): number {
+  let bytes = imageBytes(request.image) + imageBytes(request.mask)
+  for (const ref of request.images ?? []) bytes += imageBytes(ref)
+  for (const image of result?.images ?? []) bytes += Buffer.byteLength(image.b64, 'base64')
+  return bytes
+}
+
+interface SavedTask {
+  historyId: string
+  imageCount: number
+  refCount: number
+  partialError?: string
 }
 
 /** Read the live status at call time: cancel() mutates the task object after
@@ -30,6 +39,7 @@ function isCancelled(task: GenerationTask): boolean {
 
 export class GenerationTaskQueue {
   private readonly tasks: GenerationTask[] = []
+  private readonly saved = new WeakMap<GenerationTask, SavedTask>()
   private readonly controllers = new Map<string, AbortController>()
   private readonly listeners = new Set<GenerationTaskListener>()
   private running = 0
@@ -70,6 +80,37 @@ export class GenerationTaskQueue {
     return task === undefined ? undefined : this.snapshot(task)
   }
 
+  /** Hydrate on demand without putting evicted bytes back in the queue. */
+  async getFull(id: string): Promise<GenerationTask | undefined> {
+    const task = this.tasks.find(item => item.id === id)
+    if (task === undefined) return undefined
+    const saved = this.saved.get(task)
+    if (task.result !== undefined || saved === undefined) return this.snapshot(task)
+    const restored = await readHistoryTask(saved.historyId)
+    const index = this.tasks.indexOf(task)
+    if (index < 0) return undefined
+    if (restored === undefined || restored.images.length !== saved.imageCount || restored.refs.length !== saved.refCount) {
+      // Stop advertising an unavailable result, and never retry an incomplete edit.
+      this.tasks.splice(index, 1)
+      return undefined
+    }
+    const full = this.snapshot(task)
+    const [first, ...others] = restored.refs
+    if (first !== undefined) full.request.image = first
+    if (others.length > 0) full.request.images = others
+    full.result = { images: restored.images, ...saved.partialError === undefined ? {} : { partialError: saved.partialError } }
+    return full
+  }
+
+  /** Explicit history deletion also invalidates hot results and pending reads. */
+  forgetHistory(ids?: readonly string[]): void {
+    const targets = ids === undefined ? undefined : new Set(ids)
+    for (let index = this.tasks.length - 1; index >= 0; index--) {
+      const saved = this.saved.get(this.tasks[index]!)
+      if (saved && (!targets || targets.has(saved.historyId))) this.tasks.splice(index, 1)
+    }
+  }
+
   /** Observe queue state changes. Listener failures never disrupt generation. */
   subscribe(listener: GenerationTaskListener): () => void {
     this.listeners.add(listener)
@@ -98,6 +139,12 @@ export class GenerationTaskQueue {
 
   retry(id: string): GenerationTask | undefined {
     const previous = this.tasks.find(item => item.id === id)
+    if (previous === undefined || (this.saved.has(previous) && previous.result === undefined)) return undefined
+    return this.submit(previous.request)
+  }
+
+  async retryFull(id: string): Promise<GenerationTask | undefined> {
+    const previous = await this.getFull(id)
     return previous === undefined ? undefined : this.submit(previous.request)
   }
 
@@ -106,7 +153,8 @@ export class GenerationTaskQueue {
    * slow upstream can no longer hold back unrelated generations. */
   private drain(): void {
     while (this.running < Math.max(1, this.concurrency)) {
-      const task = this.tasks.find(item => item.status === 'queued')
+      // The UI lists newest first; the worker must start the oldest waiter.
+      const task = this.tasks.findLast(item => item.status === 'queued')
       if (task === undefined) return
       this.running += 1
       void this.runTask(task).finally(() => {
@@ -126,7 +174,16 @@ export class GenerationTaskQueue {
       const result = await this.run(task.request, controller.signal)
       if (!isCancelled(task)) {
         task.status = 'completed'
-        task.result = result
+        // Direct generations return a history snapshot, but the queue must not
+        // retain one copy of the whole index for every completed task.
+        const { history, ...payload } = result
+        task.result = payload
+        const historyId = result.images[0]?.historyId
+        const row = historyId === undefined ? undefined : history?.find(entry => entry.id === historyId)
+        const refCount = (task.request.image ? 1 : 0) + (task.request.images?.length ?? 0)
+        if (row && !result.historyError && row.images.length === result.images.length && (row.refs?.length ?? 0) === refCount) {
+          this.saved.set(task, { historyId: row.id, imageCount: result.images.length, refCount, partialError: result.partialError })
+        }
         task.finishedAt = Date.now()
         this.publish(task)
         this.pruneTerminal()
@@ -170,12 +227,33 @@ export class GenerationTaskQueue {
     const drop = new Set(ordered.length > RETAINED_TERMINAL_TASKS
       ? ordered.slice(0, ordered.length - RETAINED_TERMINAL_TASKS)
       : [])
-    let bytes = ordered.reduce((total, index) => total + (drop.has(index) ? 0 : resultBytes(this.tasks[index]!)), 0)
+    let bytes = ordered.reduce((total, index) => total + (drop.has(index) ? 0 : retainedBytes(this.tasks[index]!)), 0)
     for (const index of ordered) {
-      // Keep the newest completion retrievable even for one oversized batch.
-      if (bytes <= this.maxTerminalResultBytes || index === ordered.at(-1)) break
+      if (bytes <= this.maxTerminalResultBytes) break
       if (drop.has(index)) continue
-      bytes -= resultBytes(this.tasks[index]!)
+      const task = this.tasks[index]!
+      // Preserve the only copy of a newest unsaved/failed task, even if huge.
+      // Persisted results can always be fetched through getFull instead.
+      if (index === ordered.at(-1) && !this.saved.has(task)) break
+      const size = retainedBytes(task)
+      if (size === 0) continue
+      bytes -= size
+      if (this.saved.has(task)) {
+        // The runner or another observer may still own the submitted object.
+        const { image: _image, images: _images, ...metadata } = task.request
+        task.request = metadata
+        delete task.result
+        // History has no mask file. Never silently retry an unmasked edit.
+        bytes += imageBytes(task.request.mask)
+      } else drop.add(index)
+    }
+    // Only if the remaining masks themselves exhaust the budget do we need
+    // to drop masked tasks. Leave smaller, rehydratable tasks intact.
+    for (const index of ordered) {
+      if (bytes <= this.maxTerminalResultBytes || index === ordered.at(-1)) break
+      const mask = this.tasks[index]!.request.mask
+      if (!mask || drop.has(index)) continue
+      bytes -= imageBytes(mask)
       drop.add(index)
     }
     for (let index = this.tasks.length - 1; index >= 0; index--) {
@@ -210,7 +288,7 @@ export class GenerationTaskQueue {
       ...task.startedAt === undefined ? {} : { startedAt: task.startedAt },
       ...task.finishedAt === undefined ? {} : { finishedAt: task.finishedAt },
       ...task.error === undefined ? {} : { error: task.error },
-      resultAvailable: task.result !== undefined,
+      resultAvailable: task.result !== undefined || this.saved.has(task),
     }
   }
 
