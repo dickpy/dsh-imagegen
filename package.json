@@ -11,6 +11,108 @@
     "./package.json": "./package.json"
   },
   "dsh": {
+    "dataDirsVersion": 2,
+    "dataDirs": [
+      {
+        "id": "imagegen-config",
+        "root": "dshHome",
+        "path": "dsh-imagegen",
+        "role": "config",
+        "label": {
+          "zh": "生图索引与画布文档",
+          "en": "ImageGen indexes & canvas docs"
+        },
+        "exclude": [
+          "*.tmp",
+          "*.tmp.*"
+        ],
+        "children": [
+          {
+            "id": "history-images",
+            "path": "images",
+            "role": "assets",
+            "label": {
+              "zh": "生图历史原图",
+              "en": "Generated history images"
+            }
+          },
+          {
+            "id": "history-refs",
+            "path": "refs",
+            "role": "assets",
+            "label": {
+              "zh": "生图参考图",
+              "en": "Reference images"
+            }
+          },
+          {
+            "id": "gallery-images",
+            "path": "gallery/images",
+            "role": "assets",
+            "label": {
+              "zh": "画廊收藏原图",
+              "en": "Gallery favorite images"
+            }
+          },
+          {
+            "id": "canvas-assets",
+            "path": "canvas/assets",
+            "role": "assets",
+            "label": {
+              "zh": "画布上传素材",
+              "en": "Canvas uploaded assets"
+            }
+          },
+          {
+            "id": "templates-cache",
+            "path": "templates",
+            "role": "cache",
+            "label": {
+              "zh": "模板库缓存",
+              "en": "Template library cache"
+            },
+            "children": [
+              {
+                "id": "template-favorites",
+                "path": "favorites.json",
+                "role": "config",
+                "label": {
+                  "zh": "收藏的提示词模板",
+                  "en": "Starred prompt templates"
+                }
+              }
+            ]
+          },
+          {
+            "id": "thumbs-cache",
+            "path": "thumbs",
+            "role": "cache",
+            "label": {
+              "zh": "缩略图缓存",
+              "en": "Thumbnail cache"
+            }
+          },
+          {
+            "id": "canvas-runs-cache",
+            "path": "canvas/runs",
+            "role": "cache",
+            "label": {
+              "zh": "画布技能运行缓存",
+              "en": "Canvas skill run cache"
+            }
+          },
+          {
+            "id": "ppt-tasks-cache",
+            "path": "ppt-tasks",
+            "role": "cache",
+            "label": {
+              "zh": "PPT 任务检查点",
+              "en": "PPT task checkpoints"
+            }
+          }
+        ]
+      }
+    ],
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
