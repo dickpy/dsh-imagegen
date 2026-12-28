@@ -57,6 +57,13 @@ async function openPage() {
   return { dom, window, document, waitFor, click, setInput, submit, key, drag, drop, errors }
 }
 
+async function browseFolders(page) {
+  const tab = () => page.document.querySelector('[data-history-folders]')
+  await page.waitFor(tab, 'folder tab available')
+  page.click(tab())
+  await page.waitFor(() => tab().getAttribute('aria-pressed') === 'true', 'browse folders')
+}
+
 try {
   const page = await openPage()
   await page.waitFor(() => page.document.querySelector('[data-history-category-new]'), 'the asset manager section renders')
@@ -68,10 +75,11 @@ try {
   assert.equal(styles.length, 1)
   assert.ok(styles[0].textContent.includes(filters.className), 'replace stale sidebar styles after a plugin update')
   assert.ok(filters.firstElementChild.querySelector('[data-history-category-all]'))
-  assert.ok(filters.lastElementChild.querySelector('[data-history-category-uncategorized]'))
+  assert.ok(filters.children[1].querySelector('[data-history-category-uncategorized]'))
   assert.ok(filters.nextElementSibling.querySelector('[data-history-category-new]'))
   assert.equal(filters.nextElementSibling.nextElementSibling, categoryList)
 
+  page.click(filters.querySelector('[data-history-folders]'))
   // Root category.
   page.click(page.document.querySelector('[data-history-category-new]'))
   await page.waitFor(() => page.document.querySelector('[data-history-category-draft] input'), 'the new-category input appears')
@@ -119,13 +127,15 @@ try {
   ]
   page.dom.window.close()
   const filteredPage = await openPage()
-  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 4, 'All shows expanded category cards and the two unfiled records')
+  await browseFolders(filteredPage)
+  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 4, 'Folders shows expanded category cards and the two unfiled records')
   assert.equal(filteredPage.document.querySelector('[data-history-category="cat-2"] .tJ0XhW_historyCategoryCount, [data-history-category="cat-2"]')?.textContent?.endsWith('1'), true, 'category counts tasks, not images')
   assert.equal(filteredPage.document.querySelector('[data-history-category-all]')?.textContent, '全部3', 'All counts task groups, not images')
   filteredPage.click(filteredPage.document.querySelector('[data-history-category="cat-1"]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-history-list] > [data-history-group]').length === 0, 'selecting the parent does not reveal filed cards')
   filteredPage.click(filteredPage.document.querySelector('[data-history-category-all]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-history-category-all]').getAttribute('aria-pressed') === 'true', 'All is selected before filtering folder cards')
+  await browseFolders(filteredPage)
   filteredPage.click(filteredPage.document.querySelector('[data-history-category-caret="cat-1"]'))
   await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-history-category-cards="cat-1"] [data-history-title]'), 'the parent category opens for filtered search')
   const firstCategoryTitle = filteredPage.document.querySelector('[data-history-category-cards="cat-1"] [data-history-title]').textContent
@@ -185,7 +195,7 @@ try {
   const beforeBlank = [...filteredPage.document.querySelectorAll('[data-history-group]')]
   assert.ok(beforeBlank.length > 0, 'the selected folder shows its cards before deselection')
   filteredPage.click(filteredPage.document.querySelector('[data-history-list]'))
-  await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-history-category-all]').getAttribute('aria-pressed') === 'true', 'blank space clears the folder selection')
+  await filteredPage.waitFor(() => !filteredPage.document.querySelector('[data-history-category][aria-pressed=true]'), 'blank space clears the folder selection')
   const afterBlank = [...filteredPage.document.querySelectorAll('[data-history-group]')]
   assert.deepEqual(afterBlank.map(node => node.getAttribute('data-history-group')), beforeBlank.map(node => node.getAttribute('data-history-group')))
   setPrompt('空白处生成')
@@ -201,10 +211,10 @@ try {
   await filteredPage.waitFor(() => filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'), 'the model menu opens')
   filteredPage.click(filteredPage.document.querySelector('[data-dsh-select-menu] [role="option"]:first-child'))
   filteredPage.setInput(filteredPage.document.querySelector('[data-history-search]'), 'comparison-only-alias')
-  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 2, 'search keeps the comparison group and open folders')
+  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 1, 'All displays the matching comparison once')
   assert.ok([...filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]')].some(row => /History text-a/.test(row.textContent)), 'the alias search keeps the comparison entry')
   filteredPage.setInput(filteredPage.document.querySelector('[data-history-search]'), '')
-  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 4, 'clearing the alias search restores all groups')
+  await filteredPage.waitFor(() => filteredPage.document.querySelectorAll('[data-dsh-imagegen-history-main]').length === 3, 'clearing the alias search restores all groups')
   // Let the menu-close microtasks settle before the jsdom window is torn down.
   await new Promise(resolve => setTimeout(resolve, 500))
   filteredPage.dom.window.close()
@@ -219,6 +229,7 @@ try {
   entries[1].size = '16:9'
   entries[2].size = '16:9'
   let mutationPage = await openPage()
+  await browseFolders(mutationPage)
   await mutationPage.waitFor(() => mutationPage.document.querySelectorAll('[data-history-list] > [data-history-group]').length === 3, 'filed cards leave the outer list')
   assert.equal(mutationPage.document.querySelectorAll('[data-history-category-cards="cat-1"] [data-history-group]').length, 1, 'the expanded parent shows its filed card')
 
@@ -416,6 +427,7 @@ try {
   }
   await post('/api/dsh-imagegen/history/assign', { ids: ['action-a', 'action-b'], categoryId: actionA })
   const actionPage = await openPage()
+  await browseFolders(actionPage)
   await actionPage.waitFor(() => actionPage.document.querySelector(`[data-history-category="${actionA}"]`), 'the action category renders')
   actionPage.click(actionPage.document.querySelector(`[data-history-category-caret="${actionA}"]`))
   await actionPage.waitFor(() => actionPage.document.querySelector(`[data-history-category-cards="${actionA}"] [data-history-group]`), 'the filed comparison card renders inside its folder')

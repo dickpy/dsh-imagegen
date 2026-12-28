@@ -326,6 +326,25 @@ function useCurrentSessionId(selection: SessionSelection | undefined): SessionId
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
 }
 
+function centerHistoryVersion(button: HTMLButtonElement | null): void {
+  if (!button?.parentElement) return
+  const strip = button.parentElement
+  strip.scrollLeft = button.offsetLeft - (strip.clientWidth - button.offsetWidth) / 2
+}
+
+function enableVersionWheel(strip: HTMLDivElement | null): void {
+  if (!strip) return
+  strip.onwheel = event => {
+    if (event.ctrlKey || event.shiftKey || event.deltaX || !event.deltaY || strip.scrollWidth <= strip.clientWidth) return
+    const direction = Math.sign(event.deltaY)
+    const end = strip.scrollWidth - strip.clientWidth
+    if (direction > 0 ? strip.scrollLeft >= end - 1 : strip.scrollLeft <= 1) return
+    event.preventDefault()
+    strip.scrollLeft += direction * (strip.clientWidth + 2) / 3
+  }
+}
+
+
 /** Find the host mounted in the shell's left navigation region. */
 function useSidebarHistoryHost(): HTMLDivElement | null {
   const [host, setHost] = useState<HTMLDivElement | null>(() => (
@@ -1101,6 +1120,8 @@ export function ImageGenPanel(props: {
   const [historyModelFilter, setHistoryModelFilter] = useState('all')
   const [historyRatioFilter, setHistoryRatioFilter] = useState('all')
   const [historyCategories, setHistoryCategories] = useState<HistoryCategory[]>([])
+  const [showHistoryFilters, setShowHistoryFilters] = useState(false)
+  const [showFolders, setShowFolders] = useState(false)
   const [historyCategoryFilter, setHistoryCategoryFilter] = useState<string | null>(null)
   const [historyCategoryDraft, setHistoryCategoryDraft] = useState<string | null>(null)
   const [historySelectionCleared, setHistorySelectionCleared] = useState(false)
@@ -1522,22 +1543,24 @@ export function ImageGenPanel(props: {
     }
     return groupsByCategory
   }, [filteredHistory, historyKnownCategoryIds])
-  const selectedHistoryTaskGroups = historyCategoryFilter === null || historyCategoryFilter === HISTORY_UNCATEGORIZED
-    ? unfiledGroups
-    : []
+  const browsingFolders = showFolders || (historyCategoryFilter !== null && historyCategoryFilter !== HISTORY_UNCATEGORIZED)
+  const revealFolders = browsingFolders || historyDraggingKey !== null
+  const selectedHistoryTaskGroups = historyCategoryFilter === null && !browsingFolders
+    ? filteredHistory
+    : historyCategoryFilter === null || historyCategoryFilter === HISTORY_UNCATEGORIZED ? unfiledGroups : []
   const pagedHistory = selectedHistoryTaskGroups
   const historyPageCount = Math.max(1, Math.ceil(pagedHistory.length / HISTORY_PAGE_SIZE))
   const visibleHistoryPage = Math.min(historyPage, historyPageCount)
   const historyPageStart = (visibleHistoryPage - 1) * HISTORY_PAGE_SIZE
   const pageGroups = pagedHistory.slice(historyPageStart, historyPageStart + HISTORY_PAGE_SIZE)
   const outsideGroups = pageGroups
-  const visibleHistoryGroups = visibleHistoryCategories.flatMap(({ category, expanded }) =>
+  const visibleHistoryGroups = !browsingFolders ? outsideGroups : visibleHistoryCategories.flatMap(({ category, expanded }) =>
     expanded ? folderSourceGroups.get(category.id) ?? [] : []).concat(outsideGroups)
   useEffect(() => {
     setExpandedHistoryGroups(previous => {
       const next = new Set([...previous].filter(key => historyGroups.some(group => group.key === key)))
       for (const group of historyGroups) {
-        if (group.entries.length > 1 && group.entries.length <= 3 && !seededHistoryExpansion.current.has(group.key)) {
+        if (group.entries.length > 1 && !seededHistoryExpansion.current.has(group.key)) {
           seededHistoryExpansion.current.add(group.key)
           next.add(group.key)
         }
@@ -2493,6 +2516,7 @@ export function ImageGenPanel(props: {
   }
 
   const selectHistoryOverview = (id: null | typeof HISTORY_UNCATEGORIZED): void => {
+    setShowFolders(false)
     setCategoryExpansion(new Map(historyCategories.map(category => [category.id, false])))
     setExpandedFolderCategories(new Set())
     selectHistoryCategory(id)
@@ -3357,11 +3381,19 @@ export function ImageGenPanel(props: {
   )
 
   const renderHistoryCard = (group: HistoryGroup) => {
-    const entry = group.entries[0]!
+    const entry = group.entries.find(item => item.id === viewingHistoryId) ?? group.entries[0]!
     const isComparison = group.models.length > 1
     const isActive = group.entries.some(item => item.id === viewingHistoryId)
     const imageCount = group.entries.reduce((total, item) => total + item.images.length, 0)
     const hasVersions = group.entries.length > 1
+    // Preserve numbering across filters, even if a restored root has a newer timestamp.
+    const versions = [...allGroupEntries(group)].reverse()
+    if (group.kind === 'thread') {
+      const root = versions.findIndex(item => group.key === `thread:${item.id}`)
+      if (root > 0) versions.unshift(...versions.splice(root, 1))
+    }
+    const versionNumbers = new Map(versions.map((item, index) => [item.id, index + 1]))
+    const visibleIds = new Set(group.entries.map(item => item.id))
     const expanded = expandedHistoryGroups.has(group.key)
     const selected = selectedHistoryGroups.has(group.key)
     const displayTitle = entry.title?.trim() || entry.prompt
@@ -3408,9 +3440,11 @@ export function ImageGenPanel(props: {
           type="button"
           className={css.historyMain}
           data-dsh-imagegen-history-main=""
+          title={[displayTitle, metadata, timestamp].join(' · ')}
           aria-current={isActive ? 'true' : undefined}
           onClick={() => {
             if (historySelectMode) toggleHistoryGroupSelection(group.key)
+            else if (entry !== group.entries[0]) void viewHistoryGroup({ key: entry.id, kind: 'single', entries: [entry], models: [entry.model] })
             else void viewHistoryGroup(group)
           }}
           aria-keyshortcuts="F2"
@@ -3475,11 +3509,20 @@ export function ImageGenPanel(props: {
               <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M2.5 4.5h11" /><path d="M6 4.5V3.2a.7.7 0 0 1 .7-.7h2.6a.7.7 0 0 1 .7.7v1.3" /><path d="M4.3 4.5l.6 8.1a1 1 0 0 0 1 .9h4.2a1 1 0 0 0 1-.9l.6-8.1" /><path d="M6.7 7v4M9.3 7v4" /></svg>
             </button>
         </span>}
-        {hasVersions && expanded ? <div className={css.historyVersions} data-iteration-versions="">
-          {[...group.entries].reverse().map((version, index) => <button type="button" key={version.id} data-iteration-version={version.id}
-            onClick={() => { void viewHistoryGroup({ key: version.id, kind: 'single', entries: [version], models: [version.model] }) }}>
-            {tt('iteration.version', { version: index + 1 })}{version.parentId && group.entries.some(item => item.id === version.parentId) ? ` ← ${tt('iteration.version', { version: [...group.entries].reverse().findIndex(item => item.id === version.parentId) + 1 })}` : ''}
-          </button>)}
+        {hasVersions && expanded ? <div className={css.historyVersions} ref={enableVersionWheel} data-iteration-versions="">
+          {versions.map(version => {
+            if (!visibleIds.has(version.id)) return null
+            const parent = versionNumbers.get(version.parentId ?? '')
+            const number = versionNumbers.get(version.id)!
+            const label = tt('iteration.version', { version: number })
+              + (parent === undefined ? '' : ' ← ' + tt('iteration.version', { version: parent }))
+            return <button type="button" key={version.id} data-iteration-version={version.id}
+              aria-label={label} title={label} aria-pressed={version.id === entry.id}
+              ref={version.id === entry.id ? centerHistoryVersion : undefined}
+              onClick={() => { void viewHistoryGroup({ key: version.id, kind: 'single', entries: [version], models: [version.model] }) }}>
+              V{number}
+            </button>
+          })}
         </div> : null}
       </div>
     )
@@ -3552,14 +3595,20 @@ export function ImageGenPanel(props: {
 
       <div className={css.historyFilters}>
         <input className={css.historySearch} data-history-search="" name="history-search" autoComplete="off" value={historyQuery} onChange={event => { setHistoryQuery(event.target.value); revealHistoryMatches() }} placeholder={tt('history.search')} aria-label={tt('history.search')} />
-        <Select value={historyModelFilter} onChange={value => { setHistoryModelFilter(value); revealHistoryMatches() }} aria-label={tt('history.model')}>
-          <option value="all">{tt('history.allModels')}</option>
-          {[...new Set(history.flatMap(entry => modelsOfHistoryEntry(entry)))].map(option => <option key={option} value={option}>{option}</option>)}
-        </Select>
-        <Select value={historyRatioFilter} onChange={value => { setHistoryRatioFilter(value); revealHistoryMatches() }} aria-label={tt('history.ratio')}>
-          <option value="all">{tt('history.allRatios')}</option>
-          {[...new Set(history.map(entry => normalizeSize(entry.size)))].map(option => <option key={option} value={option}>{option}</option>)}
-        </Select>
+        <button type="button" className={css.historyFilterToggle} aria-expanded={showHistoryFilters}
+          aria-label={tt('history.filters')} title={tt('history.filters')}
+          data-filtered={historyModelFilter !== 'all' || historyRatioFilter !== 'all' ? '' : undefined}
+          onClick={() => setShowHistoryFilters(open => !open)}><SlidersHorizontal size={15} /></button>
+        <div className={css.historyFilterOptions} hidden={!showHistoryFilters}>
+          <Select value={historyModelFilter} onChange={value => { setHistoryModelFilter(value); revealHistoryMatches() }} aria-label={tt('history.model')}>
+            <option value="all">{tt('history.allModels')}</option>
+            {[...new Set(history.flatMap(entry => modelsOfHistoryEntry(entry)))].map(option => <option key={option} value={option}>{option}</option>)}
+          </Select>
+          <Select value={historyRatioFilter} onChange={value => { setHistoryRatioFilter(value); revealHistoryMatches() }} aria-label={tt('history.ratio')}>
+            <option value="all">{tt('history.allRatios')}</option>
+            {[...new Set(history.map(entry => normalizeSize(entry.size)))].map(option => <option key={option} value={option}>{option}</option>)}
+          </Select>
+        </div>
       </div>
 
       {historySelectMode ? (
@@ -3571,10 +3620,10 @@ export function ImageGenPanel(props: {
         </div>
       ) : null}
       <div ref={historyListRef} className={css.historyList} data-history-list="" onWheel={event => { event.stopPropagation() }}>
-        <section className={css.historyCategories} data-history-categories aria-label={tt('history.categories')} onClickCapture={captureCategoryPositions}>
+        <section className={css.historyCategories} data-history-categories data-open={revealFolders ? '' : undefined} aria-label={tt('history.categories')} onClickCapture={captureCategoryPositions}>
           <div className={css.historyCategoryFilters} data-history-category-filters="">
-            <div className={css.historyCategoryRow} data-active={selectedHistoryCategory === null ? '' : undefined}>
-              <button type="button" className={css.historyCategoryPick} data-history-category-all="" aria-pressed={selectedHistoryCategory === null} aria-label={tt('history.categoryAllLabel', { count: historyTaskCount })} title={tt('history.categoryAllHint')} onClick={() => { selectHistoryOverview(null) }}>
+            <div className={css.historyCategoryRow} data-active={!browsingFolders && selectedHistoryCategory === null ? '' : undefined}>
+              <button type="button" className={css.historyCategoryPick} data-history-category-all="" aria-pressed={!browsingFolders && selectedHistoryCategory === null} aria-label={tt('history.categoryAllLabel', { count: historyTaskCount })} title={tt('history.categoryAllHint')} onClick={() => { selectHistoryOverview(null) }}>
                 <LayoutGrid size={13} aria-hidden="true" />
                 <span className={css.historyCategoryName}>{tt('history.categoryAll')}</span>
                 <span className={css.historyCategoryCount}>{historyTaskCount}</span>
@@ -3594,6 +3643,10 @@ export function ImageGenPanel(props: {
                 <span className={css.historyCategoryCount}>{historyUncategorizedTaskCount}</span>
               </button>
             </div>
+            <button type="button" className={css.folderTab} data-history-folders="" aria-pressed={browsingFolders}
+              onClick={() => { setShowFolders(true); selectHistoryCategory(null) }}>
+              <Folder size={13} />{tt('history.folders')}
+            </button>
           </div>
           <div className={css.historyCategoriesHeader}>
             <span className={css.historyCategoriesTitle}>{tt('history.myCategories')}</span>
@@ -3604,6 +3657,7 @@ export function ImageGenPanel(props: {
               disabled={historyCategoryBusy}
               title={tt('history.categoryNewHint')}
               onClick={() => {
+                setShowFolders(true)
                 cancelHistoryCategoryRename()
                 setHistoryCategoryDraft('')
                 setHistoryCategoryEditingId(null)
@@ -3680,7 +3734,7 @@ export function ImageGenPanel(props: {
                     </button>
                   </span>
                 </div>
-                {expanded && folderSourceGroups.has(category.id) && (
+                {browsingFolders && expanded && folderSourceGroups.has(category.id) && (
                   <div className={css.historyCategoryReveal} data-history-category-cards={category.id}>
                     <div className={css.historyCategoryCards}>
                       {folderSourceGroups.get(category.id)?.map(renderHistoryCard)}
