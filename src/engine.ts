@@ -11,7 +11,7 @@
 import { isChatCompletionsUrl, isModelScopeInference, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
 import { detectImageMime } from './image-format.ts'
 import { imageDimensions } from './image-dimensions.ts'
-import { describeModel, familyIdOf, geminiImageSizeCap, isNanoBanana3, modelFamily, promptCharLimit } from './model-catalog.ts'
+import { describeModel, familyIdOf, geminiImageSizeCap, isNanoBanana3, isWan27Image, modelFamily, promptCharLimit } from './model-catalog.ts'
 import { EDIT_REFERENCE_MAX_BYTES, EDIT_REFERENCE_TOTAL_BYTES, upstreamEditReferenceLimit, usesJsonGenerationEdits } from './edit-reference-policy.ts'
 import { validImageExtraBody, type ImageExtraBody } from './image-extra-body.ts'
 import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
@@ -224,9 +224,10 @@ function isZhipuImage(model: string): boolean {
   return modelFamily(model) === 'zhipu'
 }
 
-/** Whether the model is Alibaba Qwen-Image, which speaks the DashScope native
- *  multimodal-generation contract (NOT OpenAI-compatible): a chat-style
- *  messages body, `宽*高` pixel sizes, and image URLs in the reply content. */
+/** Whether the model speaks the DashScope native multimodal-generation
+ *  contract (NOT OpenAI-compatible): a chat-style messages body, `宽*高` pixel
+ *  sizes, and image URLs in the reply content. Wan 2.7 shares this contract
+ *  and is classified under the 'qwen' family by the catalog. */
 function isQwenImage(model: string): boolean {
   return modelFamily(model) === 'qwen'
 }
@@ -1448,11 +1449,11 @@ async function generateCloudflareImage(
 }
 
 /**
- * Qwen-Image (DashScope native multimodal-generation): one chat-style request
- * carries the prompt (plus the reference image for edit mode) and answers
- * synchronously with image URLs in the reply content. The versioned series
- * batches natively (n ≤ 6; the panel caps at 4), the classic series is
- * single-image per call.
+ * Qwen-Image / Wan 2.7 (DashScope native multimodal-generation): one
+ * chat-style request carries the prompt (plus the reference image for edit
+ * mode) and answers synchronously with image URLs in the reply content. The
+ * versioned Qwen series and Wan 2.7 batch natively (n ≤ 4 here; the panel caps
+ * at 4), the classic Qwen series is single-image per call.
  */
 async function generateQwenImage(
   baseUrl: string,
@@ -1478,7 +1479,7 @@ async function generateQwenImage(
   }
   content.push({ text: request.prompt })
 
-  const batchable = isVersionedQwenImage(model)
+  const batchable = isVersionedQwenImage(model) || isWan27Image(model)
   const count = batchable ? clampCount(request.n) : 1
   const size = qwenSize(model, request.size)
   const body = {

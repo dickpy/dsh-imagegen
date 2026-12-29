@@ -212,6 +212,15 @@ export function imageRatiosFor(model: string): readonly string[] {
 
 export const ALL_IMAGE_RATIOS = EXTENDED_NANO_RATIOS
 
+/** Wan 2.7 image models (wan2.7-image / wan2.7-image-pro) speak the same
+ *  DashScope native synchronous multimodal-generation contract as Qwen-Image:
+ *  the same endpoint, messages body and response envelope. They share the
+ *  'qwen' protocol family for routing and edit capabilities, while the label
+ *  keeps their own brand in the UI. */
+export function isWan27Image(model: string): boolean {
+  return /^wan2\.7-image(?:[-_.]|$)/i.test(familyIdOf(model))
+}
+
 /** Classify one upstream model id into its request-shaping family. */
 function describeFamily(model: string): FamilyDescription {
   const id = familyIdOf(model)
@@ -230,6 +239,7 @@ function describeFamily(model: string): FamilyDescription {
   if (/^(?:sensenova[/:])?sensenova-u(?:\d|[-_.]|$)/i.test(id)) return { family: 'sensenova', ...ENTRIES.sensenova }
   if (/^(?:glm-image|cogview(?:-|$))/i.test(id)) return { family: 'zhipu', ...ENTRIES.zhipu }
   if (/^qwen-image(?:[-_.]|$)/i.test(id)) return { family: 'qwen', ...ENTRIES.qwen }
+  if (isWan27Image(id)) return { family: 'qwen', ...ENTRIES.qwen, label: 'Wan 2.7', labelZh: '万相 2.7' }
   if (/^(?:minimax[-_/])?image-\d+/i.test(id)) return { family: 'minimax', ...ENTRIES.minimax }
   if (/^@cf\//i.test(id)) return { family: 'cloudflare', ...ENTRIES.cloudflare }
   return { family: 'unknown', label: 'unknown', labelZh: '未知协议', known: false, supportsEdit: true, supportsAspectRatio: false, qualityTiers: [] }
