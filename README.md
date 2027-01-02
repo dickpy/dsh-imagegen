@@ -224,6 +224,7 @@ Google Nano Banana 3（`nanobanana3` / `gemini-nano-banana-3`，含中转的 `go
 - [Bug 报告](https://github.com/dickpy/dsh-imagegen/issues/new?template=bug_report.yml) · [功能建议](https://github.com/dickpy/dsh-imagegen/issues/new?template=feature_request.yml)
 - [查看所有 Issues](https://github.com/dickpy/dsh-imagegen/issues) · [GitHub Releases](https://github.com/dickpy/dsh-imagegen/releases)
 - 如果这个插件对你有帮助，欢迎给项目点个 Star。
+- 社区衍生版 · [ImageGen Community](https://github.com/xiedingan315-svg/dsh-imagegen-community) 基于 v1.26.1 独立维护，支持用 `@` 引用自定义 Skill、用画布 Agent 从本机模板搭建工作流。请勿与原版同时启用，相关问题请到[社区版仓库](https://github.com/xiedingan315-svg/dsh-imagegen-community/issues)反馈。
 
 <details>
 <summary><b>本地开发</b></summary>
